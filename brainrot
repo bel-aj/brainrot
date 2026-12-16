@@ -11,7 +11,7 @@
 set -uo pipefail
 (( BASH_VERSINFO[0] >= 5 )) || { echo "brainrot needs bash 5+ (brew install bash)" >&2; exit 1; }
 
-VERSION=1.0.0
+VERSION=1.1.0
 SOCK=brainrot           # private tmux server: never touches your own tmux config
 SESSION=brainrot
 SELF=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")
@@ -30,7 +30,16 @@ clock.watcher|it has been 3 hours since standup ended|tty-clock -c -C 5 -s -B
 nyan.ceo|investor update: everything is great|nyancat -n -s
 choo.choo|the roadmap leaving without you|sh -c "while :; do sl -a; done"
 cow.wisdom|founder mode thought leadership|sh -c "while :; do clear; fortune -s | cowsay; sleep 6; done"
-worldgen.lore|watching civilizations rise while CI runs|worldgen --minimal --speed 0.12 --years 100000'
+worldgen.lore|watching civilizations rise while CI runs|worldgen --minimal --speed 0.12 --years 100000
+autorogue|the intern exploring the legacy codebase alone|brainrot-reels rogue
+autorogue|day 400 of the rewrite. still descending|brainrot-reels rogue
+eng.general|#eng-general at 4:59pm on a friday|brainrot-reels slack
+conway.daily|emergent behavior (our org chart)|brainrot-reels life
+sand.asmr|oddly satisfying: watching the runway drain|brainrot-reels sand
+mr.robot.irl|me fixing prod with sudo and confidence|brainrot-reels hack
+snek.ai|our AI agent, fully autonomous, zero supervision|brainrot-reels snake
+gh.streak|your commit graph, but it is on fire|brainrot-reels contrib
+startup.markets|markets are open (they are not)|brainrot-reels ticker'
 
 available_reels() {
   printf '%s\n' "$REELS" | while IFS='|' read -r h cap cmd; do

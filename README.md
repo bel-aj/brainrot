@@ -30,7 +30,22 @@ brew install bel-aj/tap/brainrot
 - Only one visualizer runs at a time in reels mode, at low priority (`nice`) and with reduced frame rates.
 - Any reel whose program isn't installed is skipped.
 
-Visualizers: cmatrix, asciiquarium, pipes.sh, cbonsai, tty-clock, nyancat, sl, fortune + cowsay.
+## Reels
+
+Built in (`brainrot-reels <name>`, also runnable on their own):
+
+| Reel | What it is |
+|---|---|
+| `rogue` | A roguelike that plays itself on a 400×200 dungeon. It explores, fights, levels up, dies and starts a new run. Has a minimap. |
+| `slack` | An endless fake startup Slack channel, with incidents. |
+| `life` | Conway's Game of Life in half-block pixels. Reseeds itself when it stalls. |
+| `sand` | Falling sand with water, wood, lightning, fire and smoke. |
+| `hack` | A movie hacker terminal. |
+| `snake` | Snake that plays itself, and plays it safe. |
+| `contrib` | Your GitHub contribution graph, as fire (uses `gh` if you're logged in, otherwise demo data). |
+| `ticker` | A fake startup stock market plus real local weather from wttr.in. Set `BRAINROT_LOCATION=city`, or `BRAINROT_WEATHER=off` to skip the weather request. |
+
+Also cmatrix, asciiquarium, pipes.sh, cbonsai, tty-clock, nyancat, sl, and fortune + cowsay.
 
 ## License
 

@@ -1,0 +1,1728 @@
+#!/usr/bin/env python3
+"""brainrot-reels: the built-in reels for brainrot.
+
+usage: brainrot-reels <reel>
+
+  rogue    a roguelike that plays itself on a 400x200 dungeon
+  slack    an endless fake startup Slack channel
+  life     Conway's Game of Life, half-block pixels, auto-reseeding
+  sand     falling sand: sand, water, wood, fire and smoke
+  hack     a movie hacker terminal
+  snake    snake that plays itself
+  contrib  your GitHub contributions, as fire
+  ticker   fake startup market + real local weather
+
+Press q to quit when run on its own.
+"""
+import json
+import math
+import os
+import random
+import re
+import select
+import shutil
+import signal
+import subprocess
+import sys
+import termios
+import threading
+import time
+import tty
+import unicodedata
+import urllib.request
+from collections import deque
+from functools import lru_cache
+
+RESET = "\x1b[0m"
+ANSI = re.compile(r"\x1b\[[0-9;?]*[a-zA-Z]")
+
+
+# ===================================================================== terminal
+
+
+@lru_cache(maxsize=8192)
+def FG(c):
+    return "\x1b[38;2;%d;%d;%dm" % c
+
+
+@lru_cache(maxsize=8192)
+def BG(c):
+    return "\x1b[48;2;%d;%d;%dm" % c
+
+
+def scale(c, f):
+    return (int(c[0] * f), int(c[1] * f), int(c[2] * f))
+
+
+def mix(a, b, t):
+    return (int(a[0] + (b[0] - a[0]) * t), int(a[1] + (b[1] - a[1]) * t), int(a[2] + (b[2] - a[2]) * t))
+
+
+def hsv(h, s, v):
+    i = int(h * 6) % 6
+    f = h * 6 - int(h * 6)
+    p, q, t = v * (1 - s), v * (1 - f * s), v * (1 - (1 - f) * s)
+    r, g, b = [(v, t, p), (q, v, p), (p, v, t), (p, q, v), (t, p, v), (v, p, q)][i]
+    return (int(r * 255), int(g * 255), int(b * 255))
+
+
+def cw(ch):
+    o = ord(ch)
+    if o < 0x1100:
+        return 1
+    if 0xFE00 <= o <= 0xFE0F or o == 0x200D:
+        return 0
+    return 2 if unicodedata.east_asian_width(ch) in "WF" else 1
+
+
+def wlen(s):
+    return sum(cw(c) for c in ANSI.sub("", s))
+
+
+def wtrunc(s, n):
+    out, w = [], 0
+    for c in s:
+        k = cw(c)
+        if w + k > n:
+            break
+        out.append(c)
+        w += k
+    return "".join(out)
+
+
+def wwrap(s, n):
+    lines, cur = [], ""
+    for word in s.split(" "):
+        cand = word if not cur else cur + " " + word
+        if wlen(cand) <= n:
+            cur = cand
+            continue
+        if cur:
+            lines.append(cur)
+        while wlen(word) > n:
+            lines.append(wtrunc(word, n))
+            word = word[len(wtrunc(word, n)):]
+        cur = word
+    if cur or not lines:
+        lines.append(cur)
+    return lines
+
+
+def cells_line(chars, fgs, bgs=None):
+    """Join cells into one string, emitting color codes only when they change."""
+    out, cur = [], None
+    for i, ch in enumerate(chars):
+        f = fgs[i]
+        b = bgs[i] if bgs else None
+        if (f, b) != cur:
+            out.append(RESET + (FG(f) if f else "") + (BG(b) if b else ""))
+            cur = (f, b)
+        out.append(ch)
+    return "".join(out)
+
+
+def half_lines(pix, w):
+    """Two pixel rows per text row using ▀/▄. pix: rows of (r,g,b) or None."""
+    lines = []
+    for y in range(0, len(pix) - 1, 2):
+        a, b = pix[y], pix[y + 1]
+        out, cur = [], None
+        for x in range(w):
+            t, u = a[x], b[x]
+            if t is None:
+                if u is None:
+                    if cur != 0:
+                        out.append(RESET)
+                        cur = 0
+                    out.append(" ")
+                    continue
+                k = (1, u)
+                if k != cur:
+                    out.append(RESET + FG(u))
+                    cur = k
+                out.append("▄")
+            else:
+                k = (2, t, u)
+                if k != cur:
+                    out.append(RESET + FG(t) + (BG(u) if u is not None else ""))
+                    cur = k
+                out.append("▀")
+        lines.append("".join(out))
+    return lines
+
+
+class Term:
+    def __init__(self):
+        self.resized = True
+        self.cols, self.rows = 80, 24
+        self.prev = []
+        self.fd = None
+        signal.signal(signal.SIGWINCH, self._winch)
+
+    def _winch(self, *_):
+        self.resized = True
+
+    def __enter__(self):
+        if sys.stdin.isatty():
+            self.fd = sys.stdin.fileno()
+            self.saved = termios.tcgetattr(self.fd)
+            tty.setcbreak(self.fd)
+        sys.stdout.write("\x1b[?1049h\x1b[?25l\x1b[2J")
+        sys.stdout.flush()
+        return self
+
+    def __exit__(self, *a):
+        sys.stdout.write(RESET + "\x1b[?25h\x1b[?1049l")
+        sys.stdout.flush()
+        if self.fd is not None:
+            termios.tcsetattr(self.fd, termios.TCSADRAIN, self.saved)
+
+    def poll_size(self):
+        if not self.resized:
+            return False
+        s = shutil.get_terminal_size((80, 24))
+        self.cols, self.rows = max(20, s.columns), max(8, s.lines)
+        self.prev = []
+        self.resized = False
+        sys.stdout.write(RESET + "\x1b[2J")
+        return True
+
+    def draw(self, lines):
+        out = []
+        n = min(len(lines), self.rows)
+        for y in range(n):
+            if y >= len(self.prev) or self.prev[y] != lines[y]:
+                out.append("\x1b[%d;1H%s%s\x1b[K" % (y + 1, lines[y], RESET))
+        for y in range(n, min(len(self.prev), self.rows)):
+            out.append("\x1b[%d;1H\x1b[K" % (y + 1))
+        self.prev = list(lines[:n])
+        if out:
+            sys.stdout.write("".join(out))
+            sys.stdout.flush()
+
+    def key(self):
+        if self.fd is None:
+            return None
+        r, _, _ = select.select([self.fd], [], [], 0)
+        return os.read(self.fd, 1).decode(errors="ignore") if r else None
+
+
+def run(reel, fps):
+    with Term() as t:
+        dt = 1.0 / fps
+        try:
+            while True:
+                t0 = time.monotonic()
+                if t.poll_size():
+                    reel.resize(t.cols, t.rows)
+                if t.key() in ("q", "Q"):
+                    break
+                t.draw(reel.frame())
+                time.sleep(max(0.0, dt - (time.monotonic() - t0)))
+        except KeyboardInterrupt:
+            pass
+
+
+def fetch_async(fn, cache_name, max_age):
+    """Run fn() in a thread, caching its JSON result under ~/.cache/brainrot. Returns a box dict."""
+    box = {"data": None, "error": None}
+    path = os.path.join(os.path.expanduser("~/.cache/brainrot"), cache_name)
+    try:
+        if time.time() - os.path.getmtime(path) < max_age:
+            with open(path) as f:
+                box["data"] = json.load(f)
+                return box
+    except (OSError, ValueError):
+        pass
+
+    def work():
+        try:
+            data = fn()
+            box["data"] = data
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w") as f:
+                json.dump(data, f)
+        except Exception as e:  # network, auth, parsing: the reel shows a fallback
+            box["error"] = str(e) or e.__class__.__name__
+
+    threading.Thread(target=work, daemon=True).start()
+    return box
+
+
+# ===================================================================== rogue
+
+WALL, FLOOR, STAIRS, WATER = 0, 1, 2, 3
+MONSTERS = [  # glyph, name, hp, attack, color, min depth
+    ("r", "rat", 4, 2, (170, 140, 110), 1),
+    ("b", "bat", 5, 2, (170, 130, 220), 1),
+    ("k", "kobold", 7, 3, (120, 210, 120), 1),
+    ("j", "jackal", 6, 3, (215, 175, 90), 1),
+    ("g", "goblin", 10, 4, (90, 210, 90), 2),
+    ("S", "snake", 12, 5, (80, 230, 150), 3),
+    ("o", "orc", 16, 6, (230, 100, 60), 3),
+    ("Z", "zombie", 22, 6, (140, 170, 140), 4),
+    ("W", "wraith", 24, 8, (190, 190, 255), 6),
+    ("T", "troll", 34, 9, (90, 190, 90), 6),
+    ("O", "ogre", 40, 10, (220, 170, 90), 7),
+    ("D", "dragon", 70, 14, (255, 80, 40), 9),
+]
+ITEMS = {"$": (255, 215, 0), "!": (255, 90, 200), ")": (120, 220, 255), "[": (190, 190, 200)}
+TILE_LIT = {WALL: ("#", (165, 150, 135)), FLOOR: ("·", (120, 110, 100)), WATER: ("≈", (70, 140, 240)),
+            STAIRS: (">", (255, 255, 255))}
+TILE_MEM = {WALL: ("#", (62, 62, 80)), FLOOR: ("·", (42, 42, 54)), WATER: ("≈", (35, 55, 95)),
+            STAIRS: (">", (160, 160, 170))}
+
+
+class Rogue:
+    W, H = 400, 200
+    RX, RY = 16, 8  # vision radii; cells are ~2x taller than wide
+    MM = 10  # minimap: one block per 10x10 tiles
+
+    def __init__(self):
+        self.cols, self.rows = 80, 24
+        self.run_no = 0
+        self.best = 0
+        W = self.W
+        self.D8 = (-W - 1, -W, -W + 1, -1, 1, W - 1, W, W + 1)
+        self.D4 = (-W, -1, 1, W)
+        rays = []
+        for k in range(180):
+            a = 2 * math.pi * k / 180
+            ray, last = [], None
+            for s in range(1, 2 * self.RX + 1):
+                t = s / (2 * self.RX)
+                p = (round(math.cos(a) * self.RX * t), round(math.sin(a) * self.RY * t))
+                if p != last:
+                    ray.append(p)
+                    last = p
+            rays.append(ray)
+        self.rays = rays
+        self.new_run()
+
+    def resize(self, c, r):
+        self.cols, self.rows = c, r
+
+    # ---------------------------------------------------------------- setup
+    def new_run(self):
+        self.run_no += 1
+        self.hero = dict(hp=26, max=26, atk=5, df=0, lvl=1, xp=0, gold=0, pot=1, kills=0)
+        self.turn = 0
+        self.depth = 0
+        self.log = deque(maxlen=2)
+        self.dead = 0
+        self.killer = ""
+        self.descend()
+        self.say("Run #%d. A new hero descends into the dark." % self.run_no)
+
+    def say(self, m):
+        self.log.append([m, self.turn])
+
+    def descend(self):
+        self.depth += 1
+        self.best = max(self.best, self.depth)
+        self.level_turns = 0
+        self.sensed = False
+        self.gen()
+        if self.depth > 1:
+            self.say("You descend to depth %d. The air grows colder." % self.depth)
+
+    def corridor(self, g, a, b):
+        W = self.W
+        (x1, y1), (x2, y2) = a, b
+        if random.random() < 0.5:
+            pts = [(x, y1) for x in range(min(x1, x2), max(x1, x2) + 1)] + \
+                  [(x2, y) for y in range(min(y1, y2), max(y1, y2) + 1)]
+        else:
+            pts = [(x1, y) for y in range(min(y1, y2), max(y1, y2) + 1)] + \
+                  [(x, y2) for x in range(min(x1, x2), max(x1, x2) + 1)]
+        for x, y in pts:
+            if not g[y * W + x]:
+                g[y * W + x] = FLOOR
+
+    def gen(self):
+        W, H, R = self.W, self.H, random
+        g = bytearray(W * H)
+        rooms = []
+        for _ in range(1500):
+            if len(rooms) >= 150:
+                break
+            w, h = R.randint(6, 22), R.randint(4, 11)
+            x, y = R.randint(3, W - w - 4), R.randint(3, H - h - 4)
+            if any(x - 3 < rx + rw and rx - 3 < x + w and y - 2 < ry + rh and ry - 2 < y + h
+                   for rx, ry, rw, rh in rooms):
+                continue
+            rooms.append((x, y, w, h))
+            for yy in range(y, y + h):
+                g[yy * W + x: yy * W + x + w] = b"\x01" * w
+        centers = [(x + w // 2, y + h // 2) for x, y, w, h in rooms]
+        # serpentine order through vertical bands, so the stairs end up far away
+        order = sorted(range(len(rooms)), key=lambda i: (centers[i][0] // 50,
+                       centers[i][1] if (centers[i][0] // 50) % 2 == 0 else -centers[i][1]))
+        for a, b in zip(order, order[1:]):
+            self.corridor(g, centers[a], centers[b])
+        for _ in range(len(rooms) // 3):
+            a = R.randrange(len(rooms))
+            ax, ay = centers[a]
+            b = min((j for j in range(len(rooms)) if j != a),
+                    key=lambda j: abs(centers[j][0] - ax) + abs(centers[j][1] - ay) + R.random() * 60)
+            self.corridor(g, centers[a], centers[b])
+        for _ in range(14):  # caves
+            x, y = R.choice(centers)
+            for _ in range(R.randint(300, 1400)):
+                x = min(W - 3, max(2, x + R.choice((-1, 0, 1))))
+                y = min(H - 3, max(2, y + R.choice((-1, 0, 1))))
+                g[y * W + x] = FLOOR
+        for _ in range(12):  # pools
+            cx, cy = R.choice(centers)
+            r = R.randint(2, 5)
+            for yy in range(max(2, cy - r), min(H - 2, cy + r + 1)):
+                for xx in range(max(2, cx - 2 * r), min(W - 2, cx + 2 * r + 1)):
+                    if g[yy * W + xx] == FLOOR and ((xx - cx) / 2) ** 2 + (yy - cy) ** 2 <= r * r:
+                        g[yy * W + xx] = WATER
+        sx, sy = centers[order[0]]
+        ex, ey = centers[order[-1]]
+        g[sy * W + sx] = FLOOR
+        g[ey * W + ex] = STAIRS
+        self.g = g
+        self.hi = sy * W + sx
+        self.stairs = ey * W + ex
+        self.seen = bytearray(W * H)
+        self.mm = [0] * ((W // self.MM) * (H // self.MM))
+        self.passable = W * H - g.count(0)
+        self.explored = 0
+        self.path = []
+        self.goal = None
+        # monsters and loot
+        pool = [m for m in MONSTERS if m[5] <= self.depth]
+        weights = [1 + m[5] * 1.5 for m in pool]
+        boost = 1.3 ** (self.depth - 1)
+        self.mons, self.items = {}, {}
+
+        def spot(x, y, w, h):
+            for _ in range(10):
+                i = R.randint(y, y + h - 1) * W + R.randint(x, x + w - 1)
+                if g[i] == FLOOR and i not in self.mons and i not in self.items and i != self.hi:
+                    return i
+            return None
+
+        for k, (x, y, w, h) in enumerate(rooms):
+            if k == order[0]:
+                continue
+            for _ in range(R.choice((0, 1, 1, 2, 2, 3))):
+                i = spot(x, y, w, h)
+                if i is not None:
+                    m = R.choices(pool, weights)[0]
+                    hp = int(m[2] * boost)
+                    self.mons[i] = dict(ch=m[0], name=m[1], hp=hp, max=hp, atk=int(m[3] * boost),
+                                        col=m[4], awake=False, xp=m[2] + m[3])
+            if R.random() < 0.55:
+                i = spot(x, y, w, h)
+                if i is not None:
+                    self.items[i] = R.choices("$!)[", (60, 10, 5, 5))[0]
+        self.fov()
+
+    # ---------------------------------------------------------------- vision
+    def fov(self):
+        W, g, seen, mm, M = self.W, self.g, self.seen, self.mm, self.MM
+        hx, hy = self.hi % W, self.hi // W
+        vis = {self.hi}
+        for ray in self.rays:
+            for dx, dy in ray:
+                x, y = hx + dx, hy + dy
+                if not (0 <= x < W and 0 <= y < self.H):
+                    break
+                i = y * W + x
+                vis.add(i)
+                if g[i] == WALL:
+                    break
+        for i in vis:
+            if not seen[i]:
+                seen[i] = 1
+                mm[(i // W // M) * (W // M) + (i % W) // M] += 1
+                if g[i]:
+                    self.explored += 1
+        self.vis = vis
+
+    # ---------------------------------------------------------------- pathing
+    def bfs(self, goal, limit=120000):
+        g, seen, mons, s = self.g, self.seen, self.mons, self.hi
+        prev = {s: -1}
+        q = deque([s])
+        while q:
+            i = q.popleft()
+            if i != s and goal(i):
+                path = []
+                while i != s:
+                    path.append(i)
+                    i = prev[i]
+                return path[::-1]
+            for d in self.D8:
+                n = i + d
+                if n in prev or not g[n] or not seen[n]:
+                    continue
+                if n in mons and not goal(n):
+                    continue
+                prev[n] = i
+                q.append(n)
+            if len(prev) > limit:
+                return None
+        return None
+
+    def frontier(self, i):
+        seen = self.seen
+        return any(not seen[i + d] for d in self.D4)
+
+    # ---------------------------------------------------------------- turns
+    def step_to(self, n):
+        if n in self.mons:
+            self.attack(n)
+            return
+        self.hi = n
+        it = self.items.pop(n, None)
+        h = self.hero
+        if it == "$":
+            amt = random.randint(5, 25) * self.depth
+            h["gold"] += amt
+            if random.random() < 0.3:
+                self.say("You pick up %d gold." % amt)
+        elif it == "!":
+            h["pot"] += 1
+            self.say("You find a healing potion.")
+        elif it == ")":
+            h["atk"] += 1
+            self.say(random.choice(("You wield a sharper blade.", "You find a better axe.",
+                                    "A rune-etched sword! (+1 atk)")))
+        elif it == "[":
+            h["df"] += 1
+            self.say(random.choice(("You strap on sturdier armor.", "A dented shield. Better than nothing.",
+                                    "Mithril links! (+1 def)")))
+        self.fov()
+
+    def attack(self, i):
+        m, h = self.mons[i], self.hero
+        if random.random() < 0.85:
+            m["hp"] -= random.randint(1, h["atk"]) + h["lvl"] // 2
+            if m["hp"] <= 0:
+                del self.mons[i]
+                h["kills"] += 1
+                h["xp"] += m["xp"]
+                self.say("You slay the %s." % m["name"])
+                if random.random() < 0.3:
+                    self.items[i] = "$"
+                while h["xp"] >= self.need(h["lvl"]):
+                    h["xp"] -= self.need(h["lvl"])
+                    h["lvl"] += 1
+                    h["max"] += 5
+                    h["atk"] += h["lvl"] % 2
+                    h["hp"] = min(h["max"], h["hp"] + h["max"] // 3)
+                    self.say("Welcome to level %d!" % h["lvl"])
+        elif random.random() < 0.3:
+            self.say("You miss the %s." % m["name"])
+
+    def need(self, lvl):
+        return int(25 * lvl ** 1.7)
+
+    def wander_in(self):
+        """Every so often something finds the hero's scent."""
+        W, R = self.W, random
+        pool = [m for m in MONSTERS if m[5] <= self.depth + 1]
+        m = R.choices(pool, [1 + x[5] * 2 for x in pool])[0]
+        hx, hy = self.hi % W, self.hi // W
+        for _ in range(40):
+            x, y = hx + R.randint(-30, 30), hy + R.randint(-15, 15)
+            if not (2 <= x < W - 2 and 2 <= y < self.H - 2):
+                continue
+            i = y * W + x
+            if self.g[i] and i not in self.vis and i not in self.mons:
+                boost = 1.3 ** (self.depth - 1)
+                hp = int(m[2] * boost)
+                self.mons[i] = dict(ch=m[0], name=m[1], hp=hp, max=hp, atk=int(m[3] * boost),
+                                    col=m[4], awake=True, xp=m[2] + m[3])
+                if R.random() < 0.4:
+                    self.say(R.choice(("You hear something moving in the dark.", "You feel watched.",
+                                       "Claws scrape on stone nearby.")))
+                return
+
+    def act(self):
+        h, W, hi = self.hero, self.W, self.hi
+        low = h["hp"] < h["max"] * 0.35
+        if low and h["pot"]:
+            h["pot"] -= 1
+            h["hp"] = min(h["max"], h["hp"] + max(15, h["max"] // 2))
+            self.say("You quaff a potion. You feel much better.")
+            return
+        adj = [hi + d for d in self.D8 if hi + d in self.mons]
+        vmons = [i for i in self.mons if i in self.vis]
+        if low and vmons and not adj:
+            hx, hy = hi % W, hi // W
+            best, bd = None, min(max(abs(i % W - hx), abs(i // W - hy)) for i in vmons)
+            for d in self.D8:
+                n = hi + d
+                if self.g[n] and n not in self.mons:
+                    nd = min(max(abs(i % W - n % W), abs(i // W - n // W)) for i in vmons)
+                    if nd > bd:
+                        best, bd = n, nd
+            if best is not None:
+                self.path = []
+                self.step_to(best)
+                return
+        if adj:
+            self.attack(min(adj, key=lambda i: self.mons[i]["hp"]))
+            return
+        if vmons and not low:
+            p = self.bfs(lambda i: i in self.mons and i in self.vis, limit=4000)
+            if p:
+                self.path = []
+                self.step_to(p[0])
+                return
+        vitems = [i for i in self.items if i in self.vis]
+        if vitems and self.goal not in self.items:
+            p = self.bfs(lambda i: i in self.items and i in self.vis, limit=4000)
+            if p:
+                self.path, self.goal = p, p[-1]
+        if not self.path:
+            done = (self.explored > self.passable * 0.3 or self.level_turns > 1500) and self.seen[self.stairs]
+            p = None
+            if not done:
+                if self.level_turns > 1200 and not self.seen[self.stairs]:
+                    W, st = self.W, self.stairs
+
+                    def dist(i):
+                        return max(abs(i % W - st % W), abs(i // W - st // W))
+                    if not self.sensed:
+                        self.sensed = True
+                        dx, dy = st % W - self.hi % W, st // W - self.hi // W
+                        way = ("south" if dy > 0 else "north") if abs(dy) * 2 > abs(dx) else ("east" if dx > 0 else "west")
+                        self.say("You sense the way down lies to the %s." % way)
+                    d0 = dist(self.hi)
+                    p = self.bfs(lambda i: self.frontier(i) and dist(i) < d0 - 2)
+                if p is None:
+                    p = self.bfs(self.frontier)
+            if p is None:
+                if self.hi == self.stairs:
+                    self.descend()
+                    return
+                p = self.bfs(lambda i: i == self.stairs) if self.seen[self.stairs] else None
+                if p is None:
+                    self.say("You fall through a hidden trapdoor!")
+                    self.descend()
+                    return
+            self.path, self.goal = p, p[-1]
+        n = self.path.pop(0)
+        if not self.g[n] or n - hi not in self.D8:
+            self.path = []
+            return
+        self.step_to(n)
+
+    def monsters(self):
+        W, hi, h = self.W, self.hi, self.hero
+        hx, hy = hi % W, hi // W
+        for i in list(self.mons):
+            m = self.mons.get(i)
+            if m is None:
+                continue
+            x, y = i % W, i // W
+            if abs(x - hx) > 24 or abs(y - hy) > 14:
+                continue
+            if i in self.vis:
+                m["awake"] = True
+            if not m["awake"]:
+                continue
+            if max(abs(x - hx), abs(y - hy)) == 1 and not (m["ch"] == "b" and random.random() < 0.4):
+                if random.random() < 0.7:
+                    h["hp"] -= max(1, random.randint(1, m["atk"]) - h["df"])
+                    if h["hp"] <= 0:
+                        self.killer = m["name"]
+                        self.die()
+                        return
+                continue
+            dx, dy = (hx > x) - (hx < x), (hy > y) - (hy < y)
+            if m["ch"] == "b" and random.random() < 0.5:
+                dx, dy = random.choice((-1, 0, 1)), random.choice((-1, 0, 1))
+            for ddx, ddy in ((dx, dy), (dx, 0), (0, dy)):
+                n = (y + ddy) * W + x + ddx
+                if n != i and self.g[n] and n not in self.mons and n != hi:
+                    del self.mons[i]
+                    self.mons[n] = m
+                    break
+
+    def die(self):
+        self.dead = 60
+        self.say("You were killed by a %s on depth %d." % (self.killer, self.depth))
+
+    def tick(self):
+        self.turn += 1
+        self.level_turns += 1
+        h = self.hero
+        if self.turn % 14 == 0 and h["hp"] < h["max"]:
+            h["hp"] += 1
+        if self.turn % 90 == 0:
+            self.wander_in()
+        self.act()
+        if not self.dead:
+            self.monsters()
+
+    # ---------------------------------------------------------------- render
+    def frame(self):
+        if self.dead:
+            self.dead -= 1
+            if self.dead == 0:
+                self.new_run()
+        else:
+            for _ in range(4):
+                self.tick()
+                if self.dead:
+                    break
+        return self.render()
+
+    def render(self):
+        cols, rows, W, H = self.cols, self.rows, self.W, self.H
+        g, seen, vis, mons, items = self.g, self.seen, self.vis, self.mons, self.items
+        h = self.hero
+        vh = max(1, rows - 3)
+        hx, hy = self.hi % W, self.hi // W
+        ox = min(max(hx - cols // 2, 0), max(W - cols, 0))
+        oy = min(max(hy - vh // 2, 0), max(H - vh, 0))
+        RX, RY = self.RX, self.RY
+        grid_c, grid_f, grid_b = [], [], []
+        for sy in range(vh):
+            y = oy + sy
+            chars, fgs = [" "] * cols, [None] * cols
+            if y < H:
+                base = y * W
+                for sx in range(min(cols, W - ox)):
+                    i = base + ox + sx
+                    if not seen[i]:
+                        continue
+                    if i in vis:
+                        if i == self.hi:
+                            chars[sx], fgs[sx] = "@", (255, 240, 90)
+                            continue
+                        m = mons.get(i)
+                        if m:
+                            chars[sx], fgs[sx] = m["ch"], m["col"]
+                            continue
+                        it = items.get(i)
+                        if it:
+                            chars[sx], fgs[sx] = it, ITEMS[it]
+                            continue
+                        ch, col = TILE_LIT[g[i]]
+                        d = math.sqrt(((ox + sx - hx) / RX) ** 2 + ((y - hy) / RY) ** 2)
+                        f = round(max(0.35, 1.15 - d * 0.75) * 6) / 6
+                        chars[sx], fgs[sx] = ch, (min(255, int(col[0] * f)), min(255, int(col[1] * f)),
+                                                  min(255, int(col[2] * f)))
+                    else:
+                        it = items.get(i)
+                        if it:
+                            chars[sx], fgs[sx] = it, scale(ITEMS[it], 0.45)
+                        else:
+                            chars[sx], fgs[sx] = TILE_MEM[g[i]]
+            grid_c.append(chars)
+            grid_f.append(fgs)
+            grid_b.append(None)
+        # minimap, half-block pixels, top-right
+        M = self.MM
+        mw, mhp = W // M, H // M
+        if cols >= 110 and vh >= mhp // 2 + 8:
+            x0 = cols - mw - 1
+            sx_h, sy_h = hx // M, hy // M
+            st = self.stairs
+            stx, sty = (st % W) // M, (st // W) // M
+            pix = []
+            for by in range(mhp):
+                row = []
+                for bx in range(mw):
+                    c = self.mm[by * mw + bx]
+                    if bx == sx_h and by == sy_h:
+                        row.append((255, 240, 90))
+                    elif bx == stx and by == sty and seen[st]:
+                        row.append((255, 255, 255))
+                    elif c:
+                        row.append(mix((34, 40, 52), (110, 160, 140), min(1.0, c / 45)))
+                    else:
+                        row.append((14, 14, 20))
+                pix.append(row)
+            for yy in range(0, mhp, 2):
+                r = yy // 2
+                bgs = grid_b[r] or [None] * cols
+                for bx in range(mw):
+                    grid_c[r][x0 + bx] = "▀"
+                    grid_f[r][x0 + bx] = pix[yy][bx]
+                    bgs[x0 + bx] = pix[yy + 1][bx] if yy + 1 < mhp else (14, 14, 20)
+                grid_b[r] = bgs
+        lines = [self.status_line(cols)]
+        if self.dead:
+            self.tombstone(grid_c, grid_f, cols, vh)
+        for c, f, b in zip(grid_c, grid_f, grid_b):
+            lines.append(cells_line(c, f, b))
+        for k in range(2):
+            if k < len(self.log):
+                m, t = self.log[-1 - k]
+                fade = max(0.4, 1 - (self.turn - t) / 80) * (1 if k == 0 else 0.7)
+                lines.append(FG(scale((235, 225, 200), fade)) + " " + wtrunc(m, cols - 2))
+            else:
+                lines.append("")
+        return lines[:-2] + lines[-2:][::-1]  # newest log line at the bottom
+
+    def status_line(self, cols):
+        h = self.hero
+        frac = max(0, h["hp"]) / h["max"]
+        bar_w = 10
+        fill = int(round(frac * bar_w))
+        hpcol = (90, 220, 110) if frac > 0.6 else (240, 200, 60) if frac > 0.3 else (240, 70, 60)
+        parts = [
+            (" AUTOROGUE ", (20, 20, 20), (255, 200, 80)),
+            (" run #%d  depth %d " % (self.run_no, self.depth), (230, 230, 230), None),
+            ("HP ", (200, 200, 200), None),
+            ("█" * fill + "░" * (bar_w - fill), hpcol, None),
+            (" %d/%d " % (max(0, h["hp"]), h["max"]), hpcol, None),
+            (" lvl %d  atk %d  def %d  $%d  !x%d  kills %d  turn %d  best depth %d"
+             % (h["lvl"], h["atk"], h["df"], h["gold"], h["pot"], h["kills"], self.turn, self.best),
+             (170, 170, 185), None),
+        ]
+        out, w = [], 0
+        for text, f, b in parts:
+            text = wtrunc(text, cols - w)
+            if not text:
+                break
+            out.append(RESET + FG(f) + (BG(b) if b else "") + text)
+            w += wlen(text)
+        return "".join(out)
+
+    def tombstone(self, gc, gf, cols, vh):
+        h = self.hero
+        lines = [
+            "      ________      ",
+            "     /        \\     ",
+            "    /  R.I.P.  \\    ",
+            "   |            |   ",
+            "   |  run #%-4d  |   " % self.run_no,
+            "   |  depth %-3d  |   " % self.depth,
+            "   |  lvl %-5d  |   " % h["lvl"],
+            "   | %-10s |   " % ("$" + str(h["gold"]))[:10],
+            "   |            |   ",
+            "  _|____________|_  ",
+        ]
+        msg = "killed by a %s after %d turns" % (self.killer, self.turn)
+        lines.append(msg)
+        y0 = max(0, vh // 2 - len(lines) // 2)
+        for k, l in enumerate(lines):
+            y = y0 + k
+            if y >= vh:
+                break
+            x0 = max(0, cols // 2 - len(l) // 2)
+            for j, ch in enumerate(l):
+                if x0 + j < cols:
+                    gc[y][x0 + j] = ch
+                    gf[y][x0 + j] = (235, 235, 235) if k < len(lines) - 1 else (240, 90, 80)
+
+
+# ===================================================================== slack
+
+NAMES = ["maya", "dev", "priya", "jordan", "kai", "sam", "alex", "noor", "theo", "lena", "ravi", "zoe", "ceo"]
+NAME_COL = [(240, 120, 120), (120, 200, 255), (250, 190, 90), (160, 230, 140), (220, 150, 250),
+            (110, 220, 210), (255, 150, 200), (200, 200, 120), (150, 170, 255), (255, 170, 120)]
+SVC = ["auth-service", "payments", "the monolith", "billing-v2", "search", "the cron job nobody owns",
+       "prod db", "staging", "the iOS build", "feature flags", "the webhook queue", "onboarding"]
+FEAT = ["dark mode", "the new onboarding", "AI summaries", "SSO", "the pricing page", "CSV export",
+        "notifications v3", "the dashboard", "magic links", "the mobile app"]
+TECH = ["Rust", "Kubernetes", "a single Lambda", "Postgres", "SQLite", "Bun", "Go", "a spreadsheet"]
+CHATTER = [
+    "quick question", "is prod down?", "who owns {svc}?", "can someone review my PR? {pr}",
+    "🚀 shipped {feat}", "we should sync on this", "lgtm", "+1", "taking a look", "fixed in {pr}",
+    "is this expected? {svc} is returning 500s", "reminder: all hands at 4", "who broke main",
+    "it works on my machine", "coffee?", "ok who changed the {svc} env vars", "{name} can you hop on a call",
+    "lol", "the demo is in 10 minutes", "can we push the launch?", "customer says {feat} is broken",
+    "closing the loop on this", "per my last message", "circling back on {feat}", "let's take this offline",
+    "is anyone else's laptop on fire", "proposal: migrate {svc} to {tech}", "who approved this",
+    "i'm going to need a bigger GPU", "standup in 2", "pushed a hotfix", "who's on call this week?",
+    "pager went off again", "the AI wrote this, not me", "can we get a quick win on {feat}",
+    "did we ever decide on {tech}?", "flaky test strikes again", "i'll write a doc", "nvm figured it out",
+    "this is fine 🔥", "added a TODO", "who has context on {svc}?", "we're so back", "it's so over",
+    "the board wants {feat} by friday", "has anyone tried turning {svc} off and on again",
+    "rewriting {svc} in {tech} this weekend, don't @ me", "new hire starts monday, who's onboarding?",
+]
+PANIC = ["is prod down??", "seeing 500s everywhere", "rolling back", "🔥🔥🔥", "who deployed on a friday",
+         "status page says all green lol", "customers are emailing", "it's DNS", "it's always DNS",
+         "i didn't touch anything i swear", "ok who has the runbook", "restarting {svc}", "😭",
+         "found it. it was {svc}", "hotfix going out", "fixed?", "fixed."]
+REACTS = ["🔥", "👀", "✅", "💀", "🚀", "😭", "🙏", "👍", "🎉", "🤡"]
+
+
+class Slack:
+    def __init__(self):
+        self.cols, self.rows = 80, 24
+        self.msgs = deque(maxlen=200)
+        self.clock = 9 * 60 + 41
+        self.next_at = 0.0
+        self.incident = 0.0
+        self.next_incident = time.monotonic() + random.uniform(25, 60)
+        self.typing = random.choice(NAMES)
+        self.frame_no = 0
+        for _ in range(25):
+            self.post()
+
+    def resize(self, c, r):
+        self.cols, self.rows = c, r
+        for m in self.msgs:
+            m["lines"] = None
+
+    def fill(self, s):
+        return s.format(svc=random.choice(SVC), feat=random.choice(FEAT), tech=random.choice(TECH),
+                        pr="#%d" % random.randint(1000, 9999), name="@" + random.choice(NAMES))
+
+    def post(self, now=None):
+        self.clock += random.choice((0, 0, 1, 1, 2, 3, 7))
+        hot = now is not None and now < self.incident
+        r = random.random()
+        if hot and r < 0.15:
+            user, text, bot = "PagerDuty", self.fill("[TRIGGERED] {svc}: error rate > 25%"), True
+        elif not hot and r < 0.06:
+            user, text, bot = "GitHub", self.fill("{name} merged %s into main" % "{pr}"), True
+        elif not hot and r < 0.1:
+            user, text, bot = "deploy-bot", self.fill("✅ deployed {svc} to production"), True
+        else:
+            user = random.choice(NAMES)
+            text = self.fill(random.choice(PANIC if hot else CHATTER))
+            bot = False
+        reacts = []
+        if random.random() < (0.6 if hot else 0.35):
+            for e in random.sample(REACTS, random.randint(1, 3)):
+                reacts.append((e, random.randint(1, 9)))
+        replies = random.randint(2, 40) if random.random() < 0.12 else 0
+        prev = self.msgs[-1] if self.msgs else None
+        same = prev is not None and prev["user"] == user and prev["clock"] == self.clock
+        self.msgs.append(dict(user=user, text=text, bot=bot, reacts=reacts, replies=replies,
+                              clock=self.clock, same=same, lines=None))
+
+    def render_msg(self, m):
+        w = self.cols - 9
+        out = []
+        if not m["same"]:
+            t = "%02d:%02d" % ((m["clock"] // 60) % 24, m["clock"] % 60)
+            col = (160, 160, 255) if m["bot"] else NAME_COL[hash(m["user"]) % len(NAME_COL)]
+            tag = RESET + FG((120, 120, 120)) + "  APP" if m["bot"] else ""
+            out.append(RESET + FG((110, 110, 115)) + " " + t + "  " + RESET + "\x1b[1m" + FG(col)
+                       + wtrunc(m["user"], max(1, self.cols - 9)) + tag)
+        for l in wwrap(m["text"], max(10, w)):
+            out.append(" " * 8 + RESET + FG((225, 225, 228)) + l)
+        if m["reacts"]:
+            s, width = "", 8
+            for e, n in m["reacts"]:
+                chunk = " %s %d " % (e, n)
+                if width + wlen(chunk) + 1 > self.cols:
+                    break
+                s += RESET + BG((40, 44, 56)) + FG((200, 200, 210)) + chunk + RESET + " "
+                width += wlen(chunk) + 1
+            out.append(" " * 8 + s)
+        if m["replies"]:
+            out.append(" " * 8 + RESET + "\x1b[1m" + FG((100, 160, 255)) + "↳ %d replies" % m["replies"])
+        return out
+
+    def frame(self):
+        self.frame_no += 1
+        now = time.monotonic()
+        if now > self.next_incident:
+            self.incident = now + random.uniform(10, 18)
+            self.next_incident = now + random.uniform(45, 90)
+            self.post(now)
+        if now >= self.next_at:
+            hot = now < self.incident
+            if not hot and self.incident and now - self.incident < 1 and self.msgs[-1]["user"] != "PagerDuty":
+                self.msgs.append(dict(user="PagerDuty", text=self.fill("[RESOLVED] {svc} is healthy again"),
+                                      bot=True, reacts=[("🎉", 12), ("🙏", 7)], replies=0,
+                                      clock=self.clock, same=False, lines=None))
+                self.incident = 0.0
+            else:
+                self.post(now)
+            self.next_at = now + (random.uniform(0.15, 0.7) if hot else random.uniform(0.6, 2.6))
+            self.typing = random.choice(NAMES)
+        cols, rows = self.cols, self.rows
+        hot = now < self.incident
+        head_bg = (120, 30, 30) if hot and self.frame_no % 10 < 5 else (40, 30, 60)
+        title = " # eng-general" + ("   🚨 INCIDENT IN PROGRESS" if hot else "")
+        info = "  👥 48  ·  topic: please use threads   "
+        head = RESET + BG(head_bg) + "\x1b[1m" + FG((255, 255, 255)) + wtrunc(title, cols)
+        pad = cols - wlen(title)
+        if pad > wlen(info):
+            head += RESET + BG(head_bg) + FG((200, 190, 220)) + info + " " * (pad - wlen(info))
+        else:
+            head += " " * max(0, pad)
+        body_h = rows - 4
+        body = []
+        for m in reversed(self.msgs):
+            if m["lines"] is None:
+                m["lines"] = self.render_msg(m)
+            body = m["lines"] + body
+            if len(body) >= body_h:
+                break
+        body = body[-body_h:]
+        body = [""] * (body_h - len(body)) + body
+        dots = "." * (self.frame_no // 4 % 4)
+        typing = RESET + FG((140, 140, 150)) + wtrunc(" %s is typing%s" % (self.typing, dots), cols)
+        box = RESET + FG((70, 70, 80)) + "─" * cols
+        inp = RESET + FG((110, 110, 120)) + wtrunc(" ▏Message #eng-general", cols)
+        return [head] + body + [typing, box, inp]
+
+
+# ===================================================================== life
+
+
+class Life:
+    def __init__(self):
+        self.cols, self.rows = 80, 24
+        self.w = self.h = 0
+        self.t = 0
+
+    def resize(self, c, r):
+        self.cols, self.rows = c, r
+        self.w, self.h = c, r * 2
+        self.mask = (1 << self.w) - 1
+        self.seed()
+
+    def seed(self):
+        w, h, R = self.w, self.h, random
+        rows = [0] * h
+        style = R.choice(("soup", "soup", "islands", "gliders"))
+        if style == "soup":
+            for y in range(h):
+                rows[y] = R.getrandbits(w) & R.getrandbits(w) | R.getrandbits(w) & R.getrandbits(w) & R.getrandbits(w)
+        elif style == "islands":
+            for _ in range(max(4, w * h // 900)):
+                cx, cy, r = R.randrange(w), R.randrange(h), R.randint(4, 12)
+                for y in range(cy - r, cy + r):
+                    for x in range(cx - 2 * r, cx + 2 * r):
+                        if R.random() < 0.45:
+                            rows[y % h] |= 1 << (x % w)
+        else:
+            glider = [(1, 0), (2, 1), (0, 2), (1, 2), (2, 2)]
+            for _ in range(max(10, w * h // 250)):
+                gx, gy = R.randrange(w), R.randrange(h)
+                fx, fy = R.choice((1, -1)), R.choice((1, -1))
+                for x, y in glider:
+                    rows[(gy + y * fy) % h] |= 1 << ((gx + x * fx) % w)
+        self.cells = rows
+        self.old = [0] * h
+        self.hist = deque(maxlen=40)
+        self.gen = 0
+        self.hue0 = R.random()
+
+    def step(self):
+        w, mask, rows = self.w, self.mask, self.cells
+        h = len(rows)
+
+        def rl(v):
+            return ((v << 1) | (v >> (w - 1))) & mask
+
+        def rr(v):
+            return ((v >> 1) | ((v & 1) << (w - 1))) & mask
+
+        L = [rl(v) for v in rows]
+        Rr = [rr(v) for v in rows]
+        out = []
+        for y in range(h):
+            a, c = y - 1, (y + 1) % h
+            b = rows[y]
+            s0 = s1 = s2 = 0
+            for v in (L[a], rows[a], Rr[a], L[y], Rr[y], L[c], rows[c], Rr[c]):
+                c0 = s0 & v
+                s0 ^= v
+                c1 = s1 & c0
+                s1 ^= c0
+                s2 |= c1
+            out.append(s1 & ~s2 & (s0 | b) & mask)
+        self.old, self.cells = rows, out
+        self.gen += 1
+
+    def frame(self):
+        self.t += 1
+        if self.t % 2 == 0:
+            self.step()
+            key = hash(tuple(self.cells))
+            pop = sum(bin(v).count("1") for v in self.cells)
+            if key in self.hist or pop < self.w * self.h * 0.004 or self.gen > 2500:
+                self.seed()
+            self.hist.append(key)
+        w, h = self.w, self.h
+        hue = self.hue0 + self.t * 0.0015
+        palette = [hsv((hue + x / w * 0.35) % 1, 0.65, 0.95) for x in range(w)]
+        ghost = [scale(c, 0.22) for c in palette]
+        born_c = (255, 255, 255)
+        pix = []
+        for y in range(h):
+            now, was = self.cells[y], self.old[y]
+            row = [None] * w
+            if now | was:
+                for x in range(w):
+                    bit = 1 << x
+                    if now & bit:
+                        row[x] = palette[x] if was & bit else born_c
+                    elif was & bit:
+                        row[x] = ghost[x]
+            pix.append(row)
+        return half_lines(pix, w)
+
+
+# ===================================================================== sand
+
+EMPTY, SWALL, SAND, SWATER, FIRE, SMOKE, WOOD = 0, 1, 2, 3, 4, 5, 6
+
+
+class Sand:
+    def __init__(self):
+        self.cols, self.rows = 80, 24
+        self.t = 0
+
+    def resize(self, c, r):
+        self.cols, self.rows = c, r
+        self.w, self.h = min(c, 240), min(r * 2, 130)
+        self.reset()
+
+    def reset(self):
+        w, h, R = self.w, self.h, random
+        self.g = [bytearray(w) for _ in range(h)]
+        self.tint = [bytearray(w) for _ in range(h)]
+        for x in range(w):
+            self.g[h - 1][x] = SWALL
+        for _ in range(max(3, w // 22)):  # slanted wood ledges
+            x, y = R.randrange(w), R.randrange(h // 4, h - 6)
+            ln, slope = R.randint(8, 30), R.choice((-1, 0, 0, 1)) * R.choice((0.25, 0.5))
+            for k in range(ln):
+                xx, yy = x + k, int(y + k * slope)
+                if 0 <= xx < w and 0 <= yy < h - 1:
+                    self.g[yy][xx] = WOOD
+        for _ in range(max(2, w // 40)):  # stone cups
+            x, y, cw_ = R.randrange(w - 10), R.randrange(h // 2, h - 4), R.randint(6, 14)
+            for k in range(cw_):
+                if x + k < w:
+                    self.g[y][x + k] = SWALL
+            for k in range(1, 4):
+                if y - k >= 0:
+                    self.g[y - k][x] = SWALL
+                    if x + cw_ - 1 < w:
+                        self.g[y - k][x + cw_ - 1] = SWALL
+        self.emit = [[R.randrange(w), R.uniform(0.2, 0.9) * R.choice((-1, 1)), R.random()]
+                     for _ in range(R.randint(2, 4))]
+        self.water_x = R.randrange(w)
+        self.filled = 0
+
+    def frame(self):
+        self.t += 1
+        w, h, g, tint, R = self.w, self.h, self.g, self.tint, random
+        # emitters
+        for e in self.emit:
+            e[0] += e[1]
+            if e[0] < 0 or e[0] >= w:
+                e[1] = -e[1]
+                e[0] = min(w - 1, max(0, e[0]))
+            e[2] = (e[2] + 0.002) % 1
+            for _ in range(3):
+                x = int(e[0]) + R.randint(-1, 1)
+                if 0 <= x < w and g[0][x] == EMPTY:
+                    g[0][x] = SAND
+                    tint[0][x] = int(e[2] * 255)
+        if (self.t // 200) % 3 == 1:
+            for x in range(self.water_x - 2, self.water_x + 3):
+                if 0 <= x < w and g[0][x] == EMPTY and R.random() < 0.6:
+                    g[0][x] = SWATER
+        if R.random() < 0.006:  # lightning
+            x = R.randrange(w)
+            for y in range(h):
+                if g[y][x] not in (EMPTY, SMOKE):
+                    if g[y][x] in (WOOD, SAND, SWATER) and y > 0:
+                        g[y - 1][x] = FIRE
+                        tint[y - 1][x] = 60
+                    break
+        # physics, bottom-up
+        filled = 0
+        for y in range(h - 2, -1, -1):
+            row, below = g[y], g[y + 1]
+            if not any(row):
+                continue
+            trow, tbelow = tint[y], tint[y + 1]
+            xs = range(w) if (self.t + y) & 1 else range(w - 1, -1, -1)
+            for x in xs:
+                c = row[x]
+                if c <= SWALL or c == WOOD:
+                    continue
+                filled += 1
+                if c == SAND:
+                    b = below[x]
+                    if b == EMPTY or b == SWATER or b == SMOKE:
+                        row[x], below[x] = b, SAND
+                        trow[x], tbelow[x] = tbelow[x], trow[x]
+                        continue
+                    d = 1 if R.random() < 0.5 else -1
+                    for nx in (x + d, x - d):
+                        if 0 <= nx < w and below[nx] in (EMPTY, SWATER) and row[nx] in (EMPTY, SWATER):
+                            row[x], below[nx] = below[nx], SAND
+                            trow[x], tbelow[nx] = tbelow[nx], trow[x]
+                            break
+                elif c == SWATER:
+                    if below[x] == EMPTY:
+                        row[x], below[x] = EMPTY, SWATER
+                        continue
+                    d = 1 if R.random() < 0.5 else -1
+                    moved = False
+                    for nx in (x + d, x - d):
+                        if 0 <= nx < w and below[nx] == EMPTY:
+                            row[x], below[nx] = EMPTY, SWATER
+                            moved = True
+                            break
+                    if not moved:
+                        nx = x + d
+                        if 0 <= nx < w and row[nx] == EMPTY:
+                            row[x], row[nx] = EMPTY, SWATER
+                elif c == FIRE:
+                    life = trow[x]
+                    for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                        nx, ny = x + dx, y + dy
+                        if 0 <= nx < w and 0 <= ny < h and g[ny][nx] == WOOD and R.random() < 0.08:
+                            g[ny][nx] = FIRE
+                            tint[ny][nx] = R.randint(40, 70)
+                        elif 0 <= nx < w and 0 <= ny < h and g[ny][nx] == SWATER:
+                            life = 0
+                    if life <= 1:
+                        row[x] = SMOKE if R.random() < 0.6 else EMPTY
+                        trow[x] = R.randint(20, 50)
+                    else:
+                        trow[x] = life - 1
+                        if y > 0 and R.random() < 0.3:
+                            nx = x + R.randint(-1, 1)
+                            if 0 <= nx < w and g[y - 1][nx] == EMPTY:
+                                g[y - 1][nx] = FIRE
+                                tint[y - 1][nx] = max(1, life - 8)
+                elif c == SMOKE:
+                    life = trow[x]
+                    if life <= 1 or y == 0:
+                        row[x] = EMPTY
+                        continue
+                    nx = x + R.randint(-1, 1)
+                    if 0 <= nx < w and g[y - 1][nx] == EMPTY:
+                        row[x], g[y - 1][nx] = EMPTY, SMOKE
+                        tint[y - 1][nx] = life - 1
+                    else:
+                        trow[x] = life - 1
+        if filled > w * h * 0.5:
+            self.reset()
+        # render
+        pix = []
+        tt = self.t
+        for y in range(h):
+            row, trow = g[y], tint[y]
+            out = [None] * w
+            for x in range(w):
+                c = row[x]
+                if c == EMPTY:
+                    continue
+                if c == SAND:
+                    out[x] = SAND_PAL[trow[x] >> 2]
+                elif c == SWATER:
+                    out[x] = WATER_PAL[(x + y + tt // 3) % 8]
+                elif c == SWALL:
+                    out[x] = (70, 70, 78)
+                elif c == WOOD:
+                    out[x] = (120, 80, 45)
+                elif c == FIRE:
+                    out[x] = FIRE_PAL[min(36, trow[x] // 2)]
+                else:
+                    v = min(110, 40 + trow[x] * 2)
+                    out[x] = (v, v, v + 8)
+            pix.append(out)
+        if len(pix) % 2:
+            pix.append([None] * w)
+        return half_lines(pix, w)
+
+
+SAND_PAL = [hsv(k / 64, 0.45, 0.95) for k in range(64)]
+WATER_PAL = [(40 + k * 4, 110 + k * 6, 230) for k in (0, 1, 2, 3, 4, 3, 2, 1)]
+FIRE_PAL = [mix((40, 0, 0), (255, 60, 0), k / 12) if k < 12 else
+            mix((255, 60, 0), (255, 200, 30), (k - 12) / 12) if k < 24 else
+            mix((255, 200, 30), (255, 255, 230), (k - 24) / 12) for k in range(37)]
+
+
+# ===================================================================== hack
+
+HACK_VERBS = ["bypassing", "decrypting", "injecting", "rerouting", "brute-forcing", "spoofing", "tunneling",
+              "compiling", "exfiltrating", "unpacking", "fuzzing", "patching"]
+HACK_NOUNS = ["mainframe firewall", "kernel module", "investor portal", "series A term sheet", "proxy chain",
+              "satellite uplink", "quantum checksum", "TLS handshake", "the cap table", "cookie jar",
+              "neural net weights", "legacy COBOL", "shard 0x%02X" % 0x3f, "admin panel", "blockchain (why)"]
+CODE = ["for (int i = 0; i < n; i++) {", "  if (payload[i] ^ key[i % klen]) break;", "}",
+        "uint8_t *buf = malloc(0x4000);", "ret = syscall(SYS_mmap, 0, len, PROT_EXEC);",
+        "while (!access_granted) retry(&ctx);", "#define OVERRIDE 0xDEADBEEF", "return hack(the_planet);",
+        "memcpy(stack + off, shellcode, sizeof shellcode);", "assert(coffee > 0);",
+        "if (user == \"admin\" && pass == \"hunter2\")", "ctx->ttl = 64; ctx->ghost = true;"]
+
+
+class Hack:
+    def __init__(self):
+        self.cols, self.rows = 80, 24
+        self.buf = deque(maxlen=400)
+        self.typing = None
+        self.t = 0
+        self.banner = 0
+        self.progress = None
+        while len(self.buf) < 60:  # start with a full screen of noise
+            item = self.gen()
+            if item:
+                self.buf.append(item)
+        self.progress = None
+
+    def resize(self, c, r):
+        self.cols, self.rows = c, r
+
+    def gen(self):
+        R = random
+        k = R.random()
+        if k < 0.3:
+            addr = R.getrandbits(32)
+            bs = [R.getrandbits(8) for _ in range(16)]
+            asc = "".join(chr(b) if 32 <= b < 127 else "." for b in bs)
+            return ((0, 200, 90), "0x%08x  %s  |%s|" % (addr, " ".join("%02x" % b for b in bs), asc))
+        if k < 0.55:
+            return ((120, 255, 160), R.choice(CODE))
+        if k < 0.75:
+            return ((90, 230, 120), "[%s] %s %s..." % (time.strftime("%H:%M:%S"), R.choice(HACK_VERBS),
+                                                       R.choice(HACK_NOUNS)))
+        if k < 0.85:
+            ok = R.random() < 0.85
+            return (((80, 255, 120) if ok else (255, 80, 80)),
+                    "[ %s ] %s %s" % ("OK" if ok else "!!", R.choice(HACK_VERBS), R.choice(HACK_NOUNS)))
+        if k < 0.93:
+            self.progress = [R.choice(HACK_VERBS) + " " + R.choice(HACK_NOUNS), 0.0, R.uniform(0.01, 0.05)]
+            return None
+        return ((60, 180, 255), "$ ssh root@%d.%d.%d.%d -p %d" % (R.randint(10, 250), R.randint(0, 255),
+                                                                   R.randint(0, 255), R.randint(1, 254),
+                                                                   R.randint(1024, 65535)))
+
+    def frame(self):
+        self.t += 1
+        cols, rows = self.cols, self.rows
+        if self.banner:
+            self.banner -= 1
+        elif self.progress:
+            p = self.progress
+            p[1] += p[2]
+            if p[1] >= 1:
+                self.buf.append(((80, 255, 120), "[ OK ] %s: done" % p[0]))
+                self.progress = None
+        else:
+            if self.typing is None:
+                item = self.gen()
+                if item:
+                    self.typing = [item[0], item[1], 0]
+                if random.random() < 0.01:
+                    self.banner = 40
+                    self.typing = None
+            if self.typing:
+                self.typing[2] += random.randint(3, 12)
+                if self.typing[2] >= len(self.typing[1]):
+                    self.buf.append((self.typing[0], self.typing[1]))
+                    self.typing = None
+        lines = [RESET + FG(c) + wtrunc(" " + s, cols) for c, s in self.buf]
+        if self.progress:
+            p = self.progress
+            bw = max(10, min(40, cols - len(p[0]) - 12))
+            fill = int(p[1] * bw)
+            lines.append(RESET + FG((90, 230, 120)) + wtrunc(" %s [%s%s] %3d%%" % (
+                p[0], "#" * fill, "." * (bw - fill), p[1] * 100), cols))
+        elif self.typing:
+            c, s, n = self.typing
+            cur = "█" if self.t % 6 < 3 else " "
+            lines.append(RESET + FG(c) + wtrunc(" " + s[:n] + cur, cols))
+        lines = lines[-rows:]
+        lines = [""] * (rows - len(lines)) + lines
+        if self.banner:
+            msg = random.choice(("ACCESS GRANTED", "ROOT OBTAINED", "I'M IN")) if self.banner == 39 else \
+                getattr(self, "bmsg", "ACCESS GRANTED")
+            self.bmsg = msg
+            inner = "   %s   " % msg
+            box = ["╔" + "═" * len(inner) + "╗", "║" + inner + "║", "╚" + "═" * len(inner) + "╝"]
+            col = (20, 20, 20) if self.banner % 8 < 4 else (0, 0, 0)
+            fgc = (80, 255, 120) if self.banner % 8 < 4 else (255, 255, 255)
+            y0 = rows // 2 - 1
+            for k, l in enumerate(box):
+                if 0 <= y0 + k < rows and len(l) <= cols:
+                    pad = (cols - len(l)) // 2
+                    lines[y0 + k] = " " * pad + RESET + "\x1b[1m" + BG(col) + FG(fgc) + l
+        return lines
+
+
+# ===================================================================== snake
+
+
+class Snake:
+    def __init__(self):
+        self.cols, self.rows = 80, 24
+        self.games = 0
+        self.best = 0
+
+    def resize(self, c, r):
+        self.cols, self.rows = c, r
+        self.bw, self.bh = max(6, c // 2), max(4, r - 1)
+        self.new_game()
+
+    def new_game(self):
+        self.games += 1
+        cx, cy = self.bw // 2, self.bh // 2
+        self.body = deque([(cx - 2, cy), (cx - 1, cy), (cx, cy)])  # tail ... head
+        self.occ = set(self.body)
+        self.place_food()
+        self.dead = 0
+        self.hue = random.random()
+
+    def place_food(self):
+        free = self.bw * self.bh - len(self.body)
+        if free <= 0:
+            self.food = None
+            return
+        while True:
+            p = (random.randrange(self.bw), random.randrange(self.bh))
+            if p not in self.occ:
+                self.food = p
+                return
+
+    def nbrs(self, p):
+        x, y = p
+        for n in ((x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)):
+            if 0 <= n[0] < self.bw and 0 <= n[1] < self.bh:
+                yield n
+
+    def path(self, start, goal, blocked):
+        prev = {start: None}
+        q = deque([start])
+        while q:
+            p = q.popleft()
+            if p == goal:
+                out = []
+                while p != start:
+                    out.append(p)
+                    p = prev[p]
+                return out[::-1]
+            for n in self.nbrs(p):
+                if n not in prev and (n not in blocked or n == goal):
+                    prev[n] = p
+                    q.append(n)
+        return None
+
+    def choose(self):
+        head, body = self.body[-1], self.body
+        tail = body[0]
+        blocked = self.occ - {tail}
+        if self.food:
+            p = self.path(head, self.food, blocked)
+            if p:
+                # simulate eating, then make sure we can still reach our tail
+                sim = list(body)
+                for step in p:
+                    sim.append(step)
+                    if step != self.food:
+                        sim.pop(0)
+                s_occ = set(sim)
+                if self.path(sim[-1], sim[0], s_occ - {sim[0]}) is not None or len(sim) >= self.bw * self.bh:
+                    return p[0]
+        # chase our own tail, preferring the move farthest from food (stalls nicely)
+        best, bd = None, -1
+        for n in self.nbrs(head):
+            if n in blocked:
+                continue
+            sim = list(body)[1:] + [n]
+            if self.path(n, sim[0], set(sim) - {sim[0]}) is None:
+                continue
+            d = abs(n[0] - self.food[0]) + abs(n[1] - self.food[1]) if self.food else 0
+            if d > bd:
+                best, bd = n, d
+        if best:
+            return best
+        for n in self.nbrs(head):
+            if n not in blocked:
+                return n
+        return None
+
+    def frame(self):
+        if self.dead:
+            self.dead -= 1
+            if not self.dead:
+                self.new_game()
+        else:
+            for _ in range(2):
+                n = self.choose()
+                if n is None:
+                    self.dead = 30
+                    break
+                self.body.append(n)
+                self.occ.add(n)
+                if n == self.food:
+                    self.place_food()
+                    if self.food is None:
+                        self.dead = 30
+                        break
+                else:
+                    t = self.body.popleft()
+                    self.occ.discard(t)
+                self.best = max(self.best, len(self.body))
+        bw, bh = self.bw, self.bh
+        grid = [[None] * bw for _ in range(bh)]
+        n = len(self.body)
+        for k, (x, y) in enumerate(self.body):
+            f = k / max(1, n - 1)
+            grid[y][x] = hsv((self.hue + f * 0.6) % 1, 0.75, 0.35 + 0.65 * f)
+        hx, hy = self.body[-1]
+        if self.dead and self.dead % 6 < 3:
+            grid[hy][hx] = (255, 60, 60)
+        lines = []
+        status = " SNAKE.EXE  length %d  game #%d  best %d  board %dx%d" % (n, self.games, self.best, bw, bh)
+        lines.append(RESET + BG((25, 25, 35)) + FG((180, 230, 180)) + wtrunc(status, self.cols)
+                     + " " * max(0, self.cols - wlen(status)))
+        for y in range(bh):
+            chars, fgs = [], []
+            for x in range(bw):
+                if self.food == (x, y):
+                    chars.append("◖◗")
+                    fgs.append((255, 70, 90))
+                elif grid[y][x]:
+                    chars.append("██")
+                    fgs.append(grid[y][x])
+                else:
+                    chars.append("  " if (x + y) % 2 else " ·")
+                    fgs.append((35, 35, 45))
+            lines.append(cells_line(chars, fgs))
+        return lines
+
+
+# ===================================================================== contrib
+
+GH_QUERY = ("query{viewer{login contributionsCollection{contributionCalendar{totalContributions "
+            "weeks{contributionDays{contributionCount}}}}}}")
+
+
+def fetch_contrib():
+    out = subprocess.run(["gh", "api", "graphql", "-f", "query=" + GH_QUERY],
+                         capture_output=True, text=True, timeout=15)
+    if out.returncode:
+        raise RuntimeError(out.stderr.strip() or "gh failed")
+    v = json.loads(out.stdout)["data"]["viewer"]
+    cal = v["contributionsCollection"]["contributionCalendar"]
+    weeks = [[d["contributionCount"] for d in w["contributionDays"]] for w in cal["weeks"]]
+    return {"login": v["login"], "total": cal["totalContributions"], "weeks": weeks}
+
+
+class Contrib:
+    def __init__(self):
+        self.cols, self.rows = 80, 24
+        self.box = fetch_async(fetch_contrib, "contrib.json", 6 * 3600)
+        self.demo = {"login": "demo", "total": 0,
+                     "weeks": [[max(0, int(random.gauss(3, 4))) for _ in range(7)] for _ in range(53)]}
+        self.demo["total"] = sum(map(sum, self.demo["weeks"]))
+        self.t = 0
+
+    def resize(self, c, r):
+        self.cols, self.rows = c, r
+        self.fw = c
+        self.fh = max(4, (r - 10) * 2)
+        self.fire = [[0] * self.fw for _ in range(self.fh)]
+
+    def data(self):
+        return self.box["data"] or self.demo
+
+    def frame(self):
+        self.t += 1
+        d = self.data()
+        weeks = d["weeks"]
+        wk = [sum(w) for w in weeks]
+        mx = max(wk) or 1
+        fw, fh, f = self.fw, self.fh, self.fire
+        R = random
+        base = f[fh - 1]
+        for x in range(fw):
+            v = wk[min(len(wk) - 1, x * len(wk) // fw)] / mx
+            base[x] = int(4 + v * 32) if R.random() < 0.85 else int(v * 20)
+        for y in range(fh - 1):
+            src, dst = f[y + 1], f[y]
+            for x in range(fw):
+                v = src[x]
+                if v == 0:
+                    dst[x] = 0
+                    continue
+                r = R.randint(0, 3)
+                nx = x - r + 1
+                if 0 <= nx < fw:
+                    dst[nx] = max(0, v - (r & 1))
+        pix = [[FIRE_PAL[v] if v > 1 else None for v in row] for row in f]
+        lines = []
+        demo = self.box["data"] is None
+        head = " 🔥 @%s  ·  %s contributions in the last year" % (d["login"], format(d["total"], ","))
+        if demo:
+            head += "  (demo data: %s)" % ("loading…" if not self.box["error"] else "run `gh auth login`")
+        lines.append(RESET + "\x1b[1m" + FG((255, 200, 120)) + wtrunc(head, self.cols))
+        lines += half_lines(pix, fw)
+        # the real calendar, 7 rows
+        cells = min(len(weeks), (self.cols - 2) // 2)
+        wsub = weeks[-cells:]
+        dmax = max((c for w in wsub for c in w), default=1) or 1
+        for day in range(7):
+            chars, fgs = [" "], [None]
+            for w in wsub:
+                c = w[day] if day < len(w) else 0
+                lvl = 0 if c == 0 else 1 + min(3, int(c / dmax * 4))
+                chars.append("■ ")
+                fgs.append([(40, 44, 52), (14, 68, 41), (0, 109, 50), (38, 166, 65), (57, 211, 83)][lvl])
+            lines.append(cells_line(chars, fgs))
+        return lines
+
+
+# ===================================================================== ticker
+
+TICKERS = ["BURN", "PIVOT", "SAFE", "SERIESA", "HYPE", "AGI", "RUNWAY", "EXIT", "SLOP", "VIBES", "MOAT",
+           "WAGMI", "B2B", "SAAS", "UNICORN", "DOWNRND"]
+HEADLINES = ["Startup pivots to AI for the 4th time this quarter", "VC announces fund to fund other funds",
+             "Founder tweets 'we're hiring', 2,000 people reply 'hire me'", "Local CTO discovers prod was staging",
+             "Seed round closes at $40M valuation, product is a waitlist", "Engineer estimates 2 weeks, ships in 7 months",
+             "Board asks for 'more AI' in quarterly deck", "Company achieves profitability, investors confused",
+             "Standup runs 45 minutes, no one stood up", "New study: 90% of roadmaps are vibes",
+             "Startup renames itself to .ai, valuation triples", "Intern deletes prod, gets promoted to SRE"]
+
+
+def fetch_weather():
+    loc = os.environ.get("BRAINROT_LOCATION", "").replace(" ", "+")
+    req = urllib.request.Request("https://wttr.in/%s?format=j1" % urllib.request.quote(loc),
+                                 headers={"User-Agent": "curl/8"})
+    with urllib.request.urlopen(req, timeout=8) as r:
+        j = json.load(r)
+    cur = j["current_condition"][0]
+    area = j.get("nearest_area", [{}])[0]
+    place = ", ".join(x[0]["value"] for x in (area.get("areaName"), area.get("region")) if x)
+    days = [(d["date"], d["maxtempC"], d["mintempC"], d["maxtempF"], d["mintempF"],
+             d["hourly"][4]["weatherDesc"][0]["value"]) for d in j["weather"][:3]]
+    return {"place": place, "c": cur["temp_C"], "f": cur["temp_F"], "desc": cur["weatherDesc"][0]["value"],
+            "feels_c": cur["FeelsLikeC"], "wind": cur["windspeedKmph"], "hum": cur["humidity"], "days": days}
+
+
+class Ticker:
+    def __init__(self):
+        self.cols, self.rows = 80, 24
+        self.prices = {t: random.uniform(5, 400) for t in TICKERS}
+        self.open = dict(self.prices)
+        self.hist = {t: deque([self.prices[t]] * 3, maxlen=400) for t in TICKERS}
+        self.focus = random.choice(TICKERS)
+        self.t = 0
+        self.mq = 0
+        self.hq = 0
+        if os.environ.get("BRAINROT_WEATHER", "on") != "off":
+            self.wx = fetch_async(fetch_weather, "weather.json", 1800)
+        else:
+            self.wx = {"data": None, "error": "off"}
+
+    def resize(self, c, r):
+        self.cols, self.rows = c, r
+
+    def tick_prices(self):
+        for t in TICKERS:
+            p = self.prices[t]
+            drift = -0.0015 if t in ("RUNWAY", "BURN", "DOWNRND") else 0.0003
+            p *= math.exp(random.gauss(drift, 0.012))
+            if random.random() < 0.003:
+                p *= random.choice((0.6, 1.5))  # news!
+            self.prices[t] = max(0.01, p)
+            self.hist[t].append(self.prices[t])
+
+    def marquee(self, segs, offset, width):
+        cells_c, cells_f = [], []
+        for text, col in segs:
+            for ch in text:
+                cells_c.append(ch)
+                cells_f.append(col)
+        n = len(cells_c)
+        if n == 0:
+            return ""
+        idx = [(offset + k) % n for k in range(width)]
+        return cells_line([cells_c[i] for i in idx], [cells_f[i] for i in idx])
+
+    def frame(self):
+        self.t += 1
+        cols, rows = self.cols, self.rows
+        if self.t % 3 == 0:
+            self.tick_prices()
+        if self.t % 150 == 0:
+            self.focus = random.choice(TICKERS)
+        lines = []
+        title = " 📈 BRAINROT MARKETS  ·  %s" % time.strftime("%a %b %d  %H:%M:%S")
+        lines.append(RESET + BG((20, 24, 40)) + "\x1b[1m" + FG((255, 255, 255)) + wtrunc(title, cols)
+                     + " " * max(0, cols - wlen(title)))
+        # weather
+        w = self.wx["data"]
+        if w:
+            wl = " 📍 %s   %s°C / %s°F   %s   feels %s°C   wind %s km/h   humidity %s%%" % (
+                w["place"], w["c"], w["f"], w["desc"], w["feels_c"], w["wind"], w["hum"])
+            fl = "    " + "    ".join("%s  %s°/%s°C  %s" % (time.strftime("%a", time.strptime(d[0], "%Y-%m-%d")),
+                                                          d[1], d[2], d[5]) for d in w["days"])
+        else:
+            wl = " ⛅ weather: " + ("off" if self.wx["error"] == "off" else
+                                   "unavailable" if self.wx["error"] else "loading…")
+            fl = ""
+        lines.append(RESET + FG((170, 210, 255)) + wtrunc(wl, cols))
+        lines.append(RESET + FG((120, 150, 190)) + wtrunc(fl, cols))
+        # chart
+        t = self.focus
+        p, o = self.prices[t], self.open[t]
+        ch = (p - o) / o * 100
+        up = ch >= 0
+        col = (70, 220, 120) if up else (240, 80, 80)
+        head = " $%s  %.2f  %s %.2f%%" % (t, p, "▲" if up else "▼", abs(ch))
+        lines.append(RESET + "\x1b[1m" + FG(col) + wtrunc(head, cols))
+        chart_h = max(3, rows - 8)
+        cw_ = max(10, cols - 10)
+        data = list(self.hist[t])[-cw_:]
+        lo, hi = min(data), max(data)
+        span = (hi - lo) or 1
+        blocks = " ▁▂▃▄▅▆▇█"
+        for r in range(chart_h):
+            level = chart_h - 1 - r
+            chars, fgs = [], []
+            label = ("%9.2f" % hi) if r == 0 else ("%9.2f" % lo) if r == chart_h - 1 else " " * 9
+            chars.append(label + " ")
+            fgs.append((110, 110, 120))
+            for k, v in enumerate(data):
+                hgt = (v - lo) / span * chart_h * 8
+                cell = int(min(8, max(0, hgt - level * 8)))
+                if level == 0 and cell == 0:
+                    cell = 1
+                rising = k == 0 or v >= data[k - 1]
+                chars.append(blocks[cell])
+                fgs.append((60, 200, 110) if rising else (220, 70, 70))
+            lines.append(cells_line(chars, fgs))
+        # marquees
+        segs = []
+        for tk in TICKERS:
+            pp, oo = self.prices[tk], self.open[tk]
+            c = (pp - oo) / oo * 100
+            segs.append((" %s " % tk, (230, 230, 230)))
+            segs.append(("%.2f %s%.2f%%   " % (pp, "▲" if c >= 0 else "▼", abs(c)),
+                         (70, 220, 120) if c >= 0 else (240, 80, 80)))
+        self.mq += 1
+        lines.append(self.marquee(segs, self.mq, cols))
+        self.hq += 1
+        hs = [("  ◆ BREAKING: ", (255, 80, 80))]
+        for hl in HEADLINES:
+            hs.append((hl + "   ◆ ", (255, 220, 120)))
+        lines.append(self.marquee(hs, self.hq // 2, cols))
+        return lines[:rows]
+
+
+# ===================================================================== main
+
+REELS = {"rogue": (Rogue, 15), "slack": (Slack, 12), "life": (Life, 15), "sand": (Sand, 20),
+         "hack": (Hack, 20), "snake": (Snake, 15), "contrib": (Contrib, 15), "ticker": (Ticker, 10)}
+
+
+def main():
+    if len(sys.argv) != 2 or sys.argv[1] not in REELS:
+        print(__doc__.strip())
+        sys.exit(0 if len(sys.argv) > 1 and sys.argv[1] in ("-h", "--help") else 1)
+    cls, fps = REELS[sys.argv[1]]
+    run(cls(), fps)
+
+
+if __name__ == "__main__":
+    main()
