@@ -52,7 +52,7 @@ Built in (`brainrot-reels <name>`, also runnable on their own):
 | `bounce` | A bouncing logo going for the corner. Confetti when it hits. |
 | `finale` | Classic film endings: a black-and-white foggy runway farewell and a technicolor sunset, each ending on THE END. |
 
-Also cmatrix, asciiquarium, pipes.sh, cbonsai, tty-clock, sl, and fortune + cowsay.
+Also cmatrix, asciiquarium, pipes.sh, cbonsai, tty-clock, and fortune + cowsay.
 
 ## License
 
