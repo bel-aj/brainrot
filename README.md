@@ -59,6 +59,11 @@ Built in (`brainrot-reels <name>`, also runnable on their own):
 | `agent` | An autonomous coding agent, unsupervised, solving tasks in the worst possible way, with a live token bill. |
 | `launch` | Countdown, ignition, liftoff, staging, space. One in four launches ends in rapid unscheduled disassembly. |
 | `lofi` | A rainy night window: city lights, drops sliding down the glass, laptop glow, a steaming mug, occasional lightning. |
+| `galaxy` | A spiral galaxy turning around a black hole, with differential rotation so the arms wind up. |
+| `stack` | The block-stacking game playing itself: slices fall off, perfects combo, the tower climbs until it doesn't. |
+| `cut` | Kinetic sand cutting ASMR: the knife comes down and each slice crumbles into a pile. |
+| `dominoes` | A long domino run snaking down the screen, then a wave that stands them all back up. |
+| `bingo` | Meeting buzzword bingo, stamped live from the all-hands transcript. |
 
 
 ## License

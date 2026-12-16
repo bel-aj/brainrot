@@ -26,6 +26,11 @@ usage: brainrot-reels <reel>
   agent    an autonomous coding agent, unsupervised, with a live token bill
   launch   rocket launch countdown, liftoff, staging (sometimes it explodes)
   lofi     rainy night window, city lights, laptop glow, steaming mug
+  galaxy   a spiral galaxy turning around a black hole
+  stack    the block-stacking game, playing itself
+  cut      kinetic sand cutting ASMR
+  dominoes a long domino run, then a wave that stands them back up
+  bingo    meeting buzzword bingo, stamped live from the all-hands
 
 Press q to quit when run on its own.
 """
@@ -4391,11 +4396,654 @@ class Lofi:
         return lines
 
 
+# ===================================================================== galaxy
+
+
+class Galaxy:
+    """A spiral galaxy turning around a black hole. Differential rotation, so the arms wind and shear."""
+
+    def __init__(self):
+        self.cols, self.rows = 80, 24
+
+    def resize(self, c, r):
+        R = random
+        self.cols, self.rows = c, r
+        self.w, self.h = c, r * 2
+        self.rmax = min(self.w * 0.48, self.h * 1.0)
+        n = int(min(2600, self.w * self.h * 0.28))
+        arms = R.choice((2, 2, 3, 4))
+        twist = R.uniform(2.2, 3.4)
+        self.stars = []
+        for _ in range(n):
+            core = R.random() < 0.25
+            r = abs(R.gauss(0, 0.16)) if core else R.random() ** 0.8
+            r = min(1.0, r) * self.rmax
+            arm = R.randrange(arms)
+            th = arm * 2 * math.pi / arms + twist * math.log(1 + r / self.rmax * 6) + R.gauss(0, 0.28 if not core else 2)
+            f = r / self.rmax
+            if core or f < 0.12:
+                col = mix((255, 230, 180), (255, 200, 140), R.random())
+            elif R.random() < 0.12:
+                col = (255, 110, 170)  # star-forming regions
+            else:
+                col = mix((150, 190, 255), (220, 230, 255), R.random())
+            self.stars.append([r, th, col, R.uniform(0.4, 1.0)])
+        self.bg = [(R.uniform(0, self.w), R.uniform(0, self.h), R.random()) for _ in range(self.w * self.h // 40)]
+        self.t = 0
+        self.tilt = R.uniform(0.35, 0.55)
+
+    def frame(self):
+        self.t += 1
+        rm = self.rmax
+        for s in self.stars:
+            s[1] += 0.035 / (0.25 + (s[0] / rm) ** 0.9 * 2.2)
+        return self.render()
+
+    def render(self):
+        w, h = self.w, self.h
+        acc = [[0.0] * w for _ in range(h)]
+        rgb = [[None] * w for _ in range(h)]
+        cx, cy = w / 2, h / 2
+        view = self.t * 0.002
+        cv_, sv_ = math.cos(view), math.sin(view)
+        tilt = self.tilt + 0.08 * math.sin(self.t * 0.01)
+        for r, th, col, b in self.stars:
+            x, y = r * math.cos(th), r * math.sin(th)
+            x, y = x * cv_ - y * sv_, x * sv_ + y * cv_
+            px, py = int(cx + x), int(cy + y * tilt)
+            if 0 <= px < w and 0 <= py < h:
+                acc[py][px] += b
+                rgb[py][px] = col
+        cv = Canvas(w, h, (2, 2, 8))
+        for x, y, b in self.bg:
+            cv.put(x, y, scale((180, 180, 220), 0.15 + 0.35 * b))
+        P = cv.p
+        for y in range(h):
+            ra, rr, row = acc[y], rgb[y], P[y]
+            for x in range(w):
+                a = ra[x]
+                if a:
+                    k = min(1.0, a * 0.55)
+                    row[x] = scale(rr[x], 0.25 + 0.75 * k) if a < 1.8 else mix(rr[x], (255, 255, 255), min(1, (a - 1.8) / 3))
+        # black hole with an accretion ring
+        rr_ = max(2.0, self.rmax * 0.04)
+        for k in range(int(rr_ * 12)):
+            a = 2 * math.pi * k / int(rr_ * 12) + self.t * 0.08
+            c = hsv((0.08 + 0.05 * math.sin(a * 3)) % 1, 0.7, 1.0)
+            cv.put(cx + math.cos(a) * rr_ * 1.6, cy + math.sin(a) * rr_ * 1.6 * tilt, c)
+        cv.disc(cx, cy, rr_, (0, 0, 0))
+        return cv.lines()
+
+
+# ===================================================================== stack
+
+
+class Stack:
+    """The stacking game, playing itself. Slices fall off, perfects combo, the tower climbs until it doesn't."""
+
+    BH = 3
+
+    def __init__(self):
+        self.cols, self.rows = 80, 24
+        self.best = 0
+
+    def resize(self, c, r):
+        self.cols, self.rows = c, r
+        self.w, self.h = c, r * 2
+        self.reset()
+
+    def reset(self):
+        w = self.w
+        bw = max(14, int(w * 0.32))
+        self.hue = random.random()
+        self.tower = [((w - bw) / 2, bw, hsv(self.hue, 0.55, 0.95))]
+        self.debris = []
+        self.cam = 0.0
+        self.over = 0
+        self.combo = 0
+        self.flash = 0
+        self.msg, self.msg_t = "", 0
+        self.spawn()
+
+    def spawn(self):
+        lvl = len(self.tower)
+        x0, bw, _ = self.tower[-1]
+        self.dir = 1 if lvl % 2 else -1
+        self.speed = min(3.0, 0.9 + lvl * 0.04)
+        self.x = -bw if self.dir > 0 else self.w
+        self.bw = bw
+        self.col = hsv((self.hue + lvl * 0.035) % 1, 0.55, 0.95)
+        # where the auto-player will drop: perfect sometimes, sloppier the higher it gets
+        R = random
+        if R.random() < max(0.1, 0.45 - lvl * 0.01):
+            self.err = 0.0
+        else:
+            self.err = R.gauss(0, 1.5 + lvl * 0.12)
+        self.passes = 0
+
+    def frame(self):
+        self.t = getattr(self, "t", 0) + 1
+        if self.over:
+            self.over -= 1
+            self.step_debris()
+            if self.over == 0:
+                self.reset()
+            return self.render()
+        x0, bw0, _ = self.tower[-1]
+        self.x += self.dir * self.speed
+        target = x0 + self.err
+        crossed = (self.dir > 0 and self.x >= target) or (self.dir < 0 and self.x <= target)
+        if crossed:
+            self.drop()
+        elif self.x > self.w + 2 or self.x < -self.bw - 2:
+            self.dir *= -1
+        self.step_debris()
+        if self.flash:
+            self.flash -= 1
+        if self.msg_t:
+            self.msg_t -= 1
+        # camera keeps the top of the tower around 40% down the screen
+        top_y = self.h - 4 - len(self.tower) * self.BH
+        want = max(0.0, self.h * 0.4 - top_y)
+        self.cam += (want - self.cam) * 0.1
+        return self.render()
+
+    def drop(self):
+        x0, bw0, _ = self.tower[-1]
+        x, bw = self.x, self.bw
+        lo, hi = max(x, x0), min(x + bw, x0 + bw0)
+        y = self.h - 4 - (len(self.tower) + 1) * self.BH
+        if hi - lo <= 0.5:
+            self.debris.append([x, y, bw, self.col, 0.0, self.dir * 0.6])
+            self.over = 70
+            self.best = max(self.best, len(self.tower) - 1)
+            self.msg, self.msg_t = "TOWER DOWN", 70
+            return
+        if abs(x - x0) < 1.0:
+            lo, hi = x0, x0 + bw0
+            self.combo += 1
+            self.flash = 6
+            self.msg, self.msg_t = ("PERFECT" if self.combo < 2 else "PERFECT X%d" % self.combo), 18
+            if self.combo >= 3:  # combo reward: grow back a little
+                grow = min(4, self.w * 0.32 - (hi - lo))
+                if grow > 0:
+                    lo -= grow / 2
+                    hi += grow / 2
+        else:
+            self.combo = 0
+            if x < lo:
+                self.debris.append([x, y, lo - x, self.col, 0.0, -0.4])
+            if x + bw > hi:
+                self.debris.append([hi, y, x + bw - hi, self.col, 0.0, 0.4])
+        self.tower.append((lo, hi - lo, self.col))
+        self.spawn()
+
+    def step_debris(self):
+        keep = []
+        for d in self.debris:
+            d[4] += 0.15
+            d[1] += d[4]
+            d[0] += d[5]
+            if d[1] - self.cam < self.h + 10 or d[1] < self.h + self.cam + 10:
+                if d[1] < self.h + 400:
+                    keep.append(d)
+        self.debris = keep[-40:]
+
+    def render(self):
+        w, h = self.w, self.h
+        lvl = len(self.tower) - 1
+        k = min(1.0, lvl / 60)
+        top = mix((255, 200, 160), (30, 20, 70), k)
+        bot = mix((140, 200, 255), (90, 60, 140), k)
+        cv = Canvas(w, h)
+        cv.fill_rows([mix(top, bot, y / h) for y in range(h)])
+        cam = int(self.cam)
+        BH = self.BH
+        for i, (x, bw, col) in enumerate(self.tower):
+            y = h - 4 - (i + 1) * BH + cam
+            if y > h or y + BH < 0:
+                continue
+            cv.rect(x, y, x + bw, y + BH, col)
+            cv.rect(x, y, x + bw, y + 1, mix(col, (255, 255, 255), 0.35))
+            cv.rect(x, y + BH - 1, x + bw, y + BH, scale(col, 0.75))
+        cv.rect(0, h - 4 + cam, w, h + cam + 4, (60, 60, 80))
+        if not self.over:
+            y = h - 4 - (len(self.tower) + 1) * BH + cam
+            c = self.col if not self.flash else (255, 255, 255)
+            cv.rect(self.x, y, self.x + self.bw, y + BH, c)
+            cv.rect(self.x, y, self.x + self.bw, y + 1, mix(c, (255, 255, 255), 0.35))
+        for x, y, bw, col, vy, vx in self.debris:
+            yy = y + cam
+            cv.rect(x, yy, x + bw, yy + BH, scale(col, 0.8))
+        s = str(lvl)
+        sc = 3 if w >= 60 else 2
+        cv.text(s, (w - tw(s, sc)) // 2, 3, sc, (255, 255, 255), (40, 40, 60))
+        if self.best:
+            b = "BEST %d" % self.best
+            cv.text(b, w - tw(b) - 3, 3, 1, (255, 255, 255), (40, 40, 60))
+        if self.msg_t:
+            sc2 = 2 if tw(self.msg, 2) < w - 4 else 1
+            cv.text(self.msg, (w - tw(self.msg, sc2)) // 2, 3 + 6 * sc + 2, sc2,
+                    (255, 230, 120) if "PERFECT" in self.msg else (255, 110, 110), (40, 40, 60))
+        return cv.lines()
+
+
+# ===================================================================== kinetic sand cutting
+
+SAND_PALETTES = [
+    [(255, 170, 190), (255, 210, 150), (250, 240, 160), (170, 230, 190), (160, 200, 250), (200, 170, 240)],
+    [(240, 120, 140), (250, 220, 230), (240, 120, 140), (250, 220, 230)],
+    [(120, 200, 220), (250, 250, 250), (90, 150, 220), (250, 250, 250), (60, 100, 190)],
+    [(250, 200, 90), (240, 140, 70), (220, 80, 80), (160, 60, 110), (90, 50, 120)],
+    [(180, 230, 160), (120, 200, 140), (80, 160, 130), (60, 120, 120)],
+]
+
+
+class Cut:
+    """Kinetic sand cutting ASMR: the knife comes down, the slice crumbles, repeat."""
+
+    def __init__(self):
+        self.cols, self.rows = 80, 24
+
+    def resize(self, c, r):
+        self.cols, self.rows = c, r
+        self.w, self.h = c, r * 2
+        self.floor = self.h - 3
+        self.new_block()
+
+    def new_block(self):
+        R = random
+        w, h = self.w, self.h
+        self.bw = min(int(w * 0.5), 90)
+        self.bh = min(int(h * 0.5), 40)
+        self.bx = (w - self.bw) // 2 - 6
+        self.by = self.floor - self.bh
+        pal = R.choice(SAND_PALETTES)
+        style = R.choice(("bands", "waves", "dots", "diag"))
+        ph = R.uniform(0, 6.28)
+        band = max(3, self.bh // len(pal))
+        self.grid = []
+        for y in range(self.bh):
+            row = []
+            for x in range(self.bw):
+                if style == "bands":
+                    i = y // band
+                elif style == "waves":
+                    i = int((y + 3 * math.sin(x * 0.12 + ph)) // band)
+                elif style == "diag":
+                    i = (x + y) // band
+                else:
+                    i = 0 if ((x // 6 + y // 6) % 2) else 1
+                    if ((x % 6) - 3) ** 2 + ((y % 6) - 3) ** 2 > 5:
+                        i = 2
+                c = pal[i % len(pal)]
+                j = R.uniform(0.9, 1.0)
+                row.append(scale(c, j))
+            self.grid.append(row)
+        self.right = self.bw  # columns still standing: [0, right)
+        self.slice = R.randint(4, 7)
+        self.knife_y = -self.bh
+        self.state = "down"
+        self.pause = 10
+        self.grains = []
+        self.pile = [self.floor] * w
+        self.piled = {}
+
+    def frame(self):
+        R = random
+        if self.pause:
+            self.pause -= 1
+        elif self.state == "down":
+            self.knife_y += 1.2
+            if self.knife_y >= self.bh:
+                cut = max(0, self.right - self.slice)
+                # crumble the slice into grains
+                for y in range(self.bh):
+                    for x in range(cut, self.right):
+                        c = self.grid[y][x]
+                        if c is not None:
+                            gx = self.bx + x
+                            self.grains.append([gx + R.uniform(-0.3, 0.3), self.by + y, R.uniform(0.0, 0.5) + (x - cut) * 0.05,
+                                                R.uniform(-0.2, 0.2), c, R.randint(0, (self.bh - y) // 2 + (x - cut) * 2)])
+                self.right = cut
+                self.state, self.pause = "up", 4
+        elif self.state == "up":
+            self.knife_y -= 3
+            if self.knife_y <= -self.bh:
+                if self.right <= 0:
+                    self.state, self.pause = "next", 60
+                else:
+                    self.state, self.pause = "down", 6
+        elif self.state == "next":
+            self.new_block()
+        # grains: wait their turn (so the slice crumbles top-down and outward), then fall and settle
+        keep = []
+        for g in self.grains:
+            if g[5] > 0:
+                g[5] -= 1
+                keep.append(g)
+                continue
+            g[3] += 0.18
+            g[1] += g[3]
+            g[0] += g[2]
+            xi = int(g[0])
+            if 0 <= xi < self.w and g[1] >= self.pile[xi] - 1:
+                # slide down the pile a little like real sand
+                for _ in range(3):
+                    l, r = xi - 1, xi + 1
+                    if 0 <= r < self.w and self.pile[r] > self.pile[xi] + 1:
+                        xi = r
+                    elif 0 <= l < self.w and self.pile[l] > self.pile[xi] + 1:
+                        xi = l
+                self.pile[xi] -= 1
+                self.piled[(xi, self.pile[xi])] = g[4]
+                continue
+            if g[1] < self.h + 2:
+                keep.append(g)
+        self.grains = keep
+        return self.render()
+
+    def render(self):
+        w, h = self.w, self.h
+        cv = Canvas(w, h)
+        cv.fill_rows([mix((250, 236, 222), (236, 214, 196), y / h) for y in range(h)])
+        cv.rect(0, self.floor, w, h, (190, 160, 140))
+        for (x, y), c in self.piled.items():
+            cv.put(x, y, c)
+        for y in range(self.bh):
+            row = self.grid[y]
+            yy = self.by + y
+            P = cv.p[yy] if 0 <= yy < h else None
+            if P is None:
+                continue
+            for x in range(self.right):
+                c = row[x]
+                if c is not None:
+                    P[self.bx + x] = c
+        for g in self.grains:
+            cv.put(g[0], g[1], g[4])
+        # knife
+        if self.state in ("down", "up") or self.pause:
+            kx = self.bx + max(0, self.right - self.slice)
+            tip = self.by + self.knife_y
+            top = tip - self.bh - 6
+            cv.rect(kx - 1, top, kx + 1, tip, (200, 205, 215))
+            cv.rect(kx - 1, top, kx, tip, (240, 244, 250))
+            cv.rect(kx - 2, top - 14, kx + 3, top, (70, 50, 40))
+            cv.rect(kx - 2, top - 14, kx - 1, top, (110, 80, 60))
+        cv.text("ASMR", 3, 3, 1, (120, 100, 90), None)
+        return cv.lines()
+
+
+# ===================================================================== dominoes
+
+
+class Dominoes:
+    """A long domino run snaking down the screen, then a wave that stands them all back up."""
+
+    H = 8
+
+    def __init__(self):
+        self.cols, self.rows = 80, 24
+        self.total = 0
+
+    def resize(self, c, r):
+        self.cols, self.rows = c, r
+        self.w, self.h = c, r * 2
+        self.setup()
+
+    def setup(self):
+        R = random
+        w, h, H = self.w, self.h, self.H
+        self.gap = R.choice((4, 4, 5))
+        self.lanes = max(1, (h - 10) // (H + 4))
+        self.doms = []
+        hue = R.random()
+        for lane in range(self.lanes):
+            base = 10 + (lane + 1) * (H + 4) - 2
+            d = 1 if lane % 2 == 0 else -1
+            xs = list(range(4, w - 4, self.gap))
+            if d < 0:
+                xs = xs[::-1]
+            for x in xs:
+                n = len(self.doms)
+                self.doms.append({"x": x, "base": base, "dir": d, "a": 0.0, "v": 0.0, "fall": False,
+                                  "col": hsv((hue + n * 0.007) % 1, 0.6, 1.0)})
+        self.rest = math.asin(min(0.95, (self.gap - 1) / H))
+        self.phase = "wait"
+        self.t = 0
+        self.wave = 0
+        self.fallen = 0
+
+    def frame(self):
+        self.t += 1
+        ds = self.doms
+        if self.phase == "wait":
+            if self.t > 20:
+                ds[0]["fall"], ds[0]["v"] = True, 0.05
+                self.phase = "fall"
+        elif self.phase == "fall":
+            for i, d in enumerate(ds):
+                if not d["fall"]:
+                    continue
+                last_in_lane = i + 1 >= len(ds) or ds[i + 1]["base"] != d["base"]
+                limit = math.pi / 2 - 0.05 if last_in_lane else self.rest
+                if d["a"] < limit:
+                    d["v"] += 0.02 + 0.06 * math.sin(d["a"])
+                    d["a"] = min(limit, d["a"] + d["v"])
+                    if d["a"] >= limit:
+                        self.fallen += 1
+                        self.total += 1
+                if i + 1 < len(ds) and not ds[i + 1]["fall"]:
+                    trig = self.rest * 0.85 if not last_in_lane else limit - 0.01
+                    if d["a"] >= trig:
+                        nx = ds[i + 1]
+                        nx["fall"], nx["v"] = True, d["v"] * 0.7
+            if all(d["a"] >= (self.rest if i + 1 < len(ds) and ds[i + 1]["base"] == d["base"] else math.pi / 2 - 0.05)
+                   for i, d in enumerate(ds)):
+                self.phase, self.t = "hold", 0
+        elif self.phase == "hold":
+            if self.t > 30:
+                self.phase, self.t = "rise", 0
+        elif self.phase == "rise":
+            # stand them back up in a reverse wave
+            self.wave += 3
+            for i, d in enumerate(reversed(ds)):
+                if i < self.wave:
+                    d["a"] = max(0.0, d["a"] - 0.25)
+            if all(d["a"] == 0 for d in ds):
+                self.setup()
+        return self.render()
+
+    def render(self):
+        w, h, H = self.w, self.h, self.H
+        cv = Canvas(w, h)
+        cv.fill_rows([mix((22, 18, 38), (40, 30, 50), y / h) for y in range(h)])
+        lanes = sorted(set(d["base"] for d in self.doms))
+        for b in lanes:
+            cv.rect(0, b + 1, w, b + 2, (70, 60, 90))
+        for d in self.doms:
+            a, x, b, s = d["a"], d["x"], d["base"], d["dir"]
+            # pivot on the leading bottom corner
+            sa, ca = math.sin(a), math.cos(a)
+            for k in range(2):
+                px = x + s * k * ca
+                py = b + 1 - k * sa * 0 - (0 if s > 0 else 0)
+                cv.line(px, b, px + s * sa * H, b - ca * H, d["col"] if k == 0 else scale(d["col"], 0.7))
+        txt = "%s DOMINOES" % "{:,}".format(self.total)
+        cv.text(txt, (w - tw(txt)) // 2, 2, 1, (255, 255, 255))
+        return cv.lines()
+
+
+# ===================================================================== meeting bingo
+
+BINGO_WORDS = ["circle back", "synergy", "take this offline", "boil the ocean", "low-hanging fruit",
+               "move the needle", "double-click on that", "bandwidth", "north star", "you're on mute",
+               "can you see my screen?", "hard stop", "per my last email", "let's align", "deep dive", "quick win",
+               "paradigm shift", "touch base", "parking lot", "ping me", "net-net", "level set", "10x",
+               "AI-first", "we're a family", "move fast", "action items", "learnings", "in this economy",
+               "runway", "OKRs", "stakeholders", "sorry, go ahead", "you're frozen", "wear many hats",
+               "let's not reinvent the wheel", "game changer", "at the end of the day", "it's a marathon",
+               "we'll figure it out", "scrappy", "first principles", "ship it", "who owns this?"]
+BINGO_WHO = ["CEO", "PM", "VP Eng", "Sales", "Head of Growth", "the consultant", "CTO", "someone on mute",
+             "the new hire", "Design", "the investor", "Ops"]
+BINGO_FRAME = ["\"%s\"", "\"ok so, %s\"", "\"quick one: %s\"", "\"I think %s\"", "\"%s, right?\"",
+               "\"honestly? %s\"", "\"just to %s\""]
+
+
+class Bingo:
+    """Meeting buzzword bingo. Someone says it, it gets stamped. Five in a row: BINGO."""
+
+    def __init__(self):
+        self.cols, self.rows = 80, 24
+        self.games = 0
+        self.mins = 0
+
+    def resize(self, c, r):
+        self.cols, self.rows = c, r
+        if not hasattr(self, "card"):
+            self.new_card()
+
+    def new_card(self):
+        R = random
+        words = R.sample(BINGO_WORDS, 24)
+        words.insert(12, "FREE (late)")
+        self.card = words
+        self.hit = [False] * 25
+        self.hit[12] = True
+        self.feed = deque(maxlen=60)
+        self.t = 0
+        self.next_line = 20
+        self.win = None
+        self.win_t = 0
+        self.mins = 0
+        self.games += 1
+
+    def lines_won(self):
+        H = self.hit
+        rows = [[r * 5 + c for c in range(5)] for r in range(5)]
+        cols = [[r * 5 + c for r in range(5)] for c in range(5)]
+        diags = [[i * 6 for i in range(5)], [(i + 1) * 4 for i in range(5)]]
+        for line in rows + cols + diags:
+            if all(H[i] for i in line):
+                return line
+        return None
+
+    def frame(self):
+        R = random
+        self.t += 1
+        if self.win:
+            self.win_t -= 1
+            if self.win_t <= 0:
+                self.new_card()
+            return self.render()
+        self.next_line -= 1
+        if self.next_line <= 0:
+            self.next_line = R.randint(14, 30)
+            self.mins += R.randint(1, 3)
+            open_ = [i for i in range(25) if not self.hit[i]]
+            if R.random() < 0.55 and open_:
+                i = R.choice(open_)
+                word = self.card[i]
+                self.hit[i] = True
+                self.stamp = (i, 10)
+            else:
+                word = R.choice([wd for wd in BINGO_WORDS if wd not in self.card])
+                i = None
+            self.feed.append((R.choice(BINGO_WHO), R.choice(BINGO_FRAME) % word, i is not None))
+            line = self.lines_won()
+            if line:
+                self.win, self.win_t = line, 100
+        return self.render()
+
+    def render(self):
+        cols, rows = self.cols, self.rows
+        t = self.t
+        out = [[" "] * cols for _ in range(rows)]
+        fg = [[(220, 220, 230)] * cols for _ in range(rows)]
+        bgc = (18, 16, 30)
+        if self.win and (t // 4) % 2:
+            bgc = (50, 30, 70)
+        bg = [[bgc] * cols for _ in range(rows)]
+
+        def put(x, y, s, c=(220, 220, 230), b=None):
+            if 0 <= y < rows:
+                for i, ch in enumerate(s):
+                    if 0 <= x + i < cols:
+                        out[y][x + i] = ch
+                        fg[y][x + i] = c
+                        if b:
+                            bg[y][x + i] = b
+
+        side = cols >= 100
+        cw_ = max(8, min(18, ((cols * 6 // 10 if side else cols) - 2) // 5))
+        ch_ = 3 if rows >= 24 else 2
+        cardw = cw_ * 5 + 1
+        x0 = 1 if side else (cols - cardw) // 2
+        head = big_text("BINGO")
+        y0 = 1
+        if rows >= 30 and len(head[0]) <= cardw:
+            for k, line in enumerate(head):
+                put(x0 + (cardw - len(line)) // 2, y0 + k, line, hsv((0.9 + k * 0.03 + (t * 0.01 if self.win else 0)) % 1, 0.6, 1.0))
+            y0 += 6
+        else:
+            put(x0 + (cardw - 13) // 2, y0, "MEETING BINGO", (255, 200, 90))
+            y0 += 2
+        stamp = getattr(self, "stamp", (None, 0))
+        for i in range(25):
+            r, c = divmod(i, 5)
+            cx, cy = x0 + c * cw_, y0 + r * (ch_ + 1)
+            hit = self.hit[i]
+            inwin = self.win and i in self.win
+            fill = (60, 50, 90)
+            if hit:
+                fill = (200, 60, 110)
+            if inwin:
+                fill = hsv(((t * 0.04) + i * 0.05) % 1, 0.6, 0.9)
+            if stamp[0] == i and stamp[1] > 0:
+                fill = (255, 255, 255)
+            for j in range(ch_):
+                put(cx, cy + j, " " * (cw_ - 1), (255, 255, 255), fill)
+            words = wwrap(self.card[i], cw_ - 2)[:ch_]
+            for j, wd in enumerate(words):
+                yy = cy + (ch_ - len(words)) // 2 + j
+                put(cx + (cw_ - 1 - len(wd)) // 2, yy, wd, (255, 255, 255) if hit else (200, 195, 230), fill)
+        if stamp[1] > 0:
+            self.stamp = (stamp[0], stamp[1] - 1)
+        cardh = 5 * (ch_ + 1)
+        # transcript
+        if side:
+            fx, fy, fw, fh = x0 + cardw + 3, 1, cols - (x0 + cardw + 4), rows - 3
+        else:
+            fx, fy, fw, fh = 1, y0 + cardh, cols - 2, rows - (y0 + cardh) - 2
+        if fh >= 1 and fw >= 10:
+            put(fx, fy, wtrunc("● REC  all-hands (%d min)" % self.mins, fw), (255, 90, 90))
+            body = []
+            for who, said, hit in self.feed:
+                text = "%s: %s" % (who, said)
+                for k, piece in enumerate(wwrap(text, fw - 2)):
+                    body.append(((255, 230, 120) if hit else (170, 170, 190), ("  " if k else "") + piece))
+            body = body[-(fh - 1):]
+            for k, (c, s) in enumerate(body):
+                put(fx, fy + 1 + k, s, c)
+        if self.win:
+            big = big_text("BINGO!")
+            by = y0 + cardh // 2 - 2
+            if len(big[0]) <= cols:
+                for k, line in enumerate(big):
+                    put((cols - len(line)) // 2 if not side else x0 + max(0, (cardw - len(line)) // 2), by + k, line,
+                        (255, 255, 255), (200, 40, 90))
+        status = "card #%d   stamped %d/25   meeting could have been an email: yes" % (self.games, sum(self.hit))
+        put(1, rows - 1, wtrunc(status, cols - 2), (130, 130, 160))
+        return [cells_line(out[y], fg[y], bg[y]) for y in range(rows)]
+
+
 REELS = {"rogue": (Rogue, 15), "slack": (Slack, 12), "life": (Life, 15), "sand": (Sand, 20),
          "hack": (Hack, 20), "contrib": (Contrib, 15), "ticker": (Ticker, 10),
          "boom": (Boom, 20), "hyper": (Hyper, 20), "walkaway": (Walkaway, 15), "press": (Press, 20), "bounce": (Bounce, 20), "finale": (Finale, 15), "arch": (Arch, 15),
          "escape": (Escape, 20), "plinko": (Plinko, 20), "sort": (Sort, 20), "spin": (Spin, 20),
-         "race": (Race, 20), "slots": (Slots, 15), "agent": (Agent, 15), "launch": (Launch, 20), "lofi": (Lofi, 15)}
+         "race": (Race, 20), "slots": (Slots, 15), "agent": (Agent, 15), "launch": (Launch, 20), "lofi": (Lofi, 15),
+         "galaxy": (Galaxy, 15), "stack": (Stack, 20), "cut": (Cut, 20), "dominoes": (Dominoes, 20), "bingo": (Bingo, 12)}
 
 
 def main():
