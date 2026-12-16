@@ -45,7 +45,7 @@ Built in (`brainrot-reels <name>`, also runnable on their own):
 | `contrib` | Your GitHub contribution graph, as fire (uses `gh` if you're logged in, otherwise demo data). |
 | `ticker` | A fake startup stock market plus real local weather from wttr.in. Set `BRAINROT_LOCATION=city`, or `BRAINROT_WEATHER=off` to skip the weather request. |
 
-Also cmatrix, asciiquarium, pipes.sh, cbonsai, tty-clock, nyancat, sl, and fortune + cowsay.
+Also cmatrix, asciiquarium, pipes.sh, cbonsai, tty-clock, sl, and fortune + cowsay.
 
 ## License
 
