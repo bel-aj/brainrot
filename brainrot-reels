@@ -21,6 +21,11 @@ usage: brainrot-reels <reel>
   plinko   a startup Galton board: watch the bell curve of outcomes build
   sort     sorting algorithms visualized, each with a job at the company
   spin     chunky 3D text spinning like a 90s screensaver
+  race     marble race: which department wins?
+  slots    a slot machine for startup ideas, pitched to VCs
+  agent    an autonomous coding agent, unsupervised, with a live token bill
+  launch   rocket launch countdown, liftoff, staging (sometimes it explodes)
+  lofi     rainy night window, city lights, laptop glow, steaming mug
 
 Press q to quit when run on its own.
 """
@@ -3541,10 +3546,856 @@ class Spin:
                         P[py][xa:xb] = [col] * (xb - xa)
         return cv.lines()
 
+# ===================================================================== marble race
+
+RACERS = [("INTERN", (255, 80, 80)), ("CTO", (80, 160, 255)), ("LEGAL", (120, 230, 120)), ("SALES", (255, 210, 60)),
+          ("DESIGN", (230, 110, 255)), ("QA", (80, 240, 230)), ("PM", (255, 150, 60)), ("DEVOPS", (240, 240, 240))]
+
+
+class Race:
+    """Which department wins? Marbles race down a zigzag track."""
+
+    R = 1.6
+
+    def __init__(self):
+        self.cols, self.rows = 80, 24
+        self.wins = {}
+
+    def resize(self, c, r):
+        self.cols, self.rows = c, r
+        self.w, self.h = c, r * 2
+        self.new_race()
+
+    def new_race(self):
+        R = random
+        w, h = self.w, self.h
+        self.panel = 34 if w >= 110 else 0
+        tw_ = w - self.panel
+        self.tw = tw_
+        self.top = 12
+        n = max(2, min(7, int((h - self.top - 8) / 13)))
+        band = (h - self.top - 8) / n
+        gap = 9
+        self.segs = []
+        self.pegs = []
+        for i in range(n):
+            y0 = self.top + i * band + 3
+            drop = band * 0.62
+            if i % 2 == 0:
+                self.segs.append((1, y0, tw_ - gap, y0 + drop))
+            else:
+                self.segs.append((tw_ - 1, y0, gap, y0 + drop))
+            for _ in range(R.randint(1, 3)):
+                px = R.uniform(gap + 4, tw_ - gap - 4)
+                frac = (px - 1) / (tw_ - 1 - gap) if i % 2 == 0 else (tw_ - 1 - px) / (tw_ - 1 - gap)
+                py = y0 + drop * min(1, max(0, frac)) - R.uniform(6.5, max(6.6, band * 0.5))
+                if py > y0 - band + drop + 4:
+                    self.pegs.append((px, py))
+        self.finish = self.top + n * band + 2
+        # walls
+        self.segs.append((0, 0, 0, h))
+        self.segs.append((tw_ - 0.5, 0, tw_ - 0.5, h))
+        racers = R.sample(RACERS, min(len(RACERS), 8 if tw_ >= 50 else 5))
+        self.balls = []
+        for k, (name, col) in enumerate(racers):
+            self.balls.append({"x": 4 + k * 3.5 + R.uniform(0, 1), "y": 3 + R.uniform(0, 2), "vx": R.uniform(0.2, 0.6),
+                               "vy": 0.0, "name": name, "col": col, "done": False, "still": 0})
+        self.order = []
+        self.t = 0
+        self.gate = 30
+        self.over = 0
+        self.parts = Particles(1500)
+        self.nbands = n
+        self.band = band
+        self.k = max(1.0, min(1.5, tw_ / 120))  # wider tracks roll a bit faster
+
+    def collide_seg(self, b, x0, y0, x1, y1):
+        dx, dy = x1 - x0, y1 - y0
+        L2 = dx * dx + dy * dy
+        t = max(0.0, min(1.0, ((b["x"] - x0) * dx + (b["y"] - y0) * dy) / L2))
+        px, py = x0 + dx * t, y0 + dy * t
+        ex, ey = b["x"] - px, b["y"] - py
+        d2 = ex * ex + ey * ey
+        r = self.R
+        if d2 < r * r and d2 > 1e-9:
+            d = math.sqrt(d2)
+            nx, ny = ex / d, ey / d
+            b["x"], b["y"] = px + nx * r, py + ny * r
+            vn = b["vx"] * nx + b["vy"] * ny
+            if vn < 0:
+                b["vx"] -= 1.35 * vn * nx
+                b["vy"] -= 1.35 * vn * ny
+                b["vx"] *= 0.998
+            return True
+        return False
+
+    def physics(self):
+        live = [b for b in self.balls if not b["done"]]
+        r = self.R
+        for b in live:
+            b["vy"] += 0.04 * self.k
+            sp = math.hypot(b["vx"], b["vy"])
+            cap = 1.6 * self.k
+            if sp > cap:
+                b["vx"] *= cap / sp
+                b["vy"] *= cap / sp
+            b["x"] += b["vx"]
+            b["y"] += b["vy"]
+            if self.gate and b["y"] > 8:
+                b["y"], b["vy"] = 8, 0
+            for s in self.segs:
+                self.collide_seg(b, *s)
+            for px, py in self.pegs:
+                ex, ey = b["x"] - px, b["y"] - py
+                d = math.hypot(ex, ey)
+                if 1e-6 < d < r + 1:
+                    nx, ny = ex / d, ey / d
+                    b["x"], b["y"] = px + nx * (r + 1), py + ny * (r + 1)
+                    vn = b["vx"] * nx + b["vy"] * ny
+                    if vn < 0:
+                        b["vx"] -= 1.6 * vn * nx
+                        b["vy"] -= 1.6 * vn * ny
+            if sp < 0.05:
+                b["still"] += 1
+                if b["still"] > 30:
+                    b["vx"] += random.uniform(-0.6, 0.6)
+                    b["vy"] -= 0.4
+                    b["still"] = 0
+            else:
+                b["still"] = 0
+            if b["y"] > self.finish:
+                b["done"] = True
+                self.order.append(b)
+                self.parts.burst(b["x"], self.finish, 25, speed=1.6, colors=[b["col"]])
+        for i in range(len(live)):
+            a = live[i]
+            for j in range(i + 1, len(live)):
+                c = live[j]
+                ex, ey = c["x"] - a["x"], c["y"] - a["y"]
+                d2 = ex * ex + ey * ey
+                if 1e-9 < d2 < 4 * r * r:
+                    d = math.sqrt(d2)
+                    nx, ny = ex / d, ey / d
+                    push = (2 * r - d) / 2
+                    a["x"] -= nx * push
+                    a["y"] -= ny * push
+                    c["x"] += nx * push
+                    c["y"] += ny * push
+                    rel = (c["vx"] - a["vx"]) * nx + (c["vy"] - a["vy"]) * ny
+                    if rel < 0:
+                        a["vx"] += rel * nx
+                        a["vy"] += rel * ny
+                        c["vx"] -= rel * nx
+                        c["vy"] -= rel * ny
+
+    def progress(self, b):
+        if b["done"]:
+            return 1e6 - self.order.index(b)
+        band = int((b["y"] - self.top) / self.band) if b["y"] > self.top else -1
+        along = b["x"] if band % 2 == 0 else self.tw - b["x"]
+        return band * 1000 + along
+
+    def frame(self):
+        self.t += 1
+        if self.gate:
+            self.gate -= 1
+        if self.over:
+            self.over -= 1
+            if self.over % 5 == 0:
+                self.parts.burst(random.uniform(0, self.w), random.uniform(0, self.h / 2), 30, kind=CONF_K,
+                                 speed=2.2, life=(30, 60))
+            if self.over == 0:
+                self.new_race()
+        else:
+            self.physics()
+            self.physics()
+            if len(self.order) == len(self.balls) or self.t > 1500:
+                self.over = 110
+                if self.order:
+                    win = self.order[0]["name"]
+                    self.wins[win] = self.wins.get(win, 0) + 1
+        self.parts.update(w=self.w, h=self.h)
+        return self.render()
+
+    def render(self):
+        w, h = self.w, self.h
+        cv = Canvas(w, h, (12, 14, 24))
+        if self.panel:
+            cv.rect(self.tw, 0, w, h, (20, 22, 38))
+        for x0, y0, x1, y1 in self.segs[:-2]:
+            cv.line(x0, y0, x1, y1, (150, 160, 200))
+            cv.line(x0, y0 + 1, x1, y1 + 1, (70, 75, 110))
+        cv.rect(0, 0, 1, h, (70, 75, 110))
+        cv.rect(self.tw - 1, 0, self.tw, h, (70, 75, 110))
+        for px, py in self.pegs:
+            cv.disc(px, py, 1.0, (200, 200, 230))
+        # finish line, checkered
+        for x in range(0, self.tw, 2):
+            c = (240, 240, 240) if (x // 2) % 2 else (30, 30, 30)
+            cv.rect(x, self.finish, x + 2, self.finish + 1, c)
+            cv.rect(x, self.finish + 1, x + 2, self.finish + 2, (30, 30, 30) if (x // 2) % 2 else (240, 240, 240))
+        if self.gate:
+            cv.rect(1, 10, min(self.tw - 1, 40), 11, (255, 80, 80) if self.gate % 10 < 5 else (120, 30, 30))
+        for b in self.balls:
+            if not b["done"]:
+                cv.disc(b["x"], b["y"], self.R, b["col"])
+                cv.put(b["x"] - 0.6, b["y"] - 0.8, mix(b["col"], (255, 255, 255), 0.7))
+        self.parts.draw(cv, (SPARK_K, CONF_K))
+        ranked = sorted(self.balls, key=self.progress, reverse=True)
+        if self.panel:
+            x0 = self.tw + 3
+            cv.text("LIVE", x0, 2, 1, (255, 90, 90))
+            for k, b in enumerate(ranked):
+                y = 10 + k * 7
+                if y + 5 >= h:
+                    break
+                cv.text("%d" % (k + 1), x0, y, 1, (180, 180, 200))
+                cv.disc(x0 + 7, y + 2, 1.6, b["col"])
+                cv.text(b["name"], x0 + 11, y, 1, (255, 255, 255) if b["done"] else (190, 190, 210))
+            yw = 10 + len(ranked) * 7 + 4
+            if yw + 5 < h and self.wins:
+                cv.text("WINS", x0, yw, 1, (255, 210, 90))
+                for k, (name, n) in enumerate(sorted(self.wins.items(), key=lambda kv: -kv[1])[:4]):
+                    y = yw + 7 + k * 6
+                    if y + 5 < h:
+                        cv.text("%s %d" % (name, n), x0, y, 1, (200, 200, 220))
+        else:
+            lead = ranked[0]
+            cv.text("P1 " + lead["name"], 3, 2, 1, lead["col"])
+        if self.gate:
+            n = 1 + self.gate // 10
+            cv.text(str(n), self.tw // 2 - 1, 2, 1, (255, 255, 255))
+        if self.over and self.order:
+            win = self.order[0]
+            t = win["name"] + " WINS"
+            sc = 3 if tw(t, 3) < self.tw - 4 else 2 if tw(t, 2) < self.tw - 4 else 1
+            cv.text(t, (self.tw - tw(t, sc)) // 2, h // 2 - 3 * sc, sc, win["col"])
+        return cv.lines()
+
+
+# ===================================================================== idea slots
+
+SLOT_A = ["AI for", "a marketplace for", "a SaaS for", "a DAO for", "an app for", "a subscription for",
+          "a social network for", "a copilot for", "a CRM for", "a dating app for", "Web3 for", "a wearable for",
+          "a newsletter for", "a hardware startup for", "an agent for"]
+SLOT_B = ["dogs", "dentists", "landlords", "plants", "your mom", "founders", "ghosts", "toddlers", "boats",
+          "crypto bros", "grandmas", "middle managers", "cats", "LinkedIn influencers", "golfers", "interns",
+          "people who say 'circle back'", "vampires", "HOAs"]
+SLOT_C = ["on the blockchain", "but it's AI", "with a waitlist", "as a service", "in the metaverse", "with NFTs",
+          "but for enterprise", "powered by vibes", "but serverless", "with a token", "but it's B2B",
+          "built in a weekend", "with no revenue model", "but it's a podcast", "with 3 cofounders"]
+SLOT_VC = ["'love it, keep us in the loop'", "'too early for us'", "'come back when you have traction'",
+           "'have you considered pivoting to AI?'", "'what's your moat?'", "'we'd lead if someone else leads'",
+           "'interesting. who else is in?'", "'circle back next quarter'"]
+
+
+def big_text(s, fill="█"):
+    """Render the 3x5 FONT as 5 rows of terminal cells, each font pixel two cells wide."""
+    rows = [""] * 5
+    for ch in s.upper():
+        g = FONT.get(ch, FONT["?"])
+        for r in range(5):
+            rows[r] += "".join(fill * 2 if g[r * 3 + i] == "1" else "  " for i in range(3)) + "  "
+    return [r[:-2] for r in rows]
+
+
+class Slots:
+    """Pull the lever, get a startup idea, pitch it."""
+
+    def __init__(self):
+        self.cols, self.rows = 80, 24
+        self.pulls = self.funded = 0
+        self.raised = 0
+        self.reels = [SLOT_A, SLOT_B, SLOT_C]
+        self.pos = [random.uniform(0, len(r)) for r in self.reels]
+        self.start_pull()
+
+    def resize(self, c, r):
+        self.cols, self.rows = c, r
+
+    def start_pull(self):
+        R = random
+        self.pulls += 1
+        self.t = 0
+        self.anim = []
+        for k, reel in enumerate(self.reels):
+            start = self.pos[k]
+            target = math.floor(start) + len(reel) * (2 + k) + R.randrange(len(reel))
+            self.anim.append((start, target, 30 + k * 14))
+        self.result = None
+        self.hit = R.random() < 0.22
+        self.vc = R.choice(SLOT_VC)
+        self.val = R.choice((4, 6, 8, 12, 15, 20, 25, 40, 60, 100))
+
+    def frame(self):
+        self.t += 1
+        done = True
+        for k, (a, b, d) in enumerate(self.anim):
+            f = min(1.0, self.t / d)
+            e = 1 - (1 - f) ** 3
+            self.pos[k] = a + (b - a) * e
+            done = done and f >= 1
+        if done and self.result is None:
+            self.result = [r[int(round(p)) % len(r)] for r, p in zip(self.reels, self.pos)]
+            self.result_t = self.t
+            if self.hit:
+                self.funded += 1
+                self.raised += self.val
+        if self.result is not None and self.t - self.result_t > (110 if self.hit else 75):
+            self.start_pull()
+        return self.render()
+
+    def render(self):
+        cols, rows = self.cols, self.rows
+        t = self.t
+        jackpot = self.result is not None and self.hit
+        bgc = (16, 8, 24)
+        if jackpot and (t // 3) % 2:
+            bgc = (60, 40, 0)
+        out = [[" "] * cols for _ in range(rows)]
+        fg = [[(255, 255, 255)] * cols for _ in range(rows)]
+        bg = [[bgc] * cols for _ in range(rows)]
+
+        def put(x, y, s, c=(255, 255, 255), b=None):
+            if 0 <= y < rows:
+                for i, ch in enumerate(s):
+                    if 0 <= x + i < cols:
+                        out[y][x + i] = ch
+                        fg[y][x + i] = c
+                        if b:
+                            bg[y][x + i] = b
+
+        cw_ = max(8, min(26, (cols - 10) // 3))
+        W = cw_ * 3 + 4
+        x0 = (cols - W) // 2
+        bigt = big_text("IDEA SLOTS")
+        fancy = len(bigt[0]) <= cols - 2 and rows >= 22
+        top = max(1, (rows - 1 - ((6 if fancy else 2) + 9 + 4 + 8)) // 2)
+        if fancy:
+            for k, line in enumerate(bigt):
+                put((cols - len(line)) // 2, top + k, line, hsv(((t * 0.01) + k * 0.05) % 1, 0.7, 1.0))
+            top += 6
+        else:
+            put((cols - 10) // 2, top, "IDEA SLOTS", (255, 220, 90))
+            top += 2
+        H = 7
+        # marquee lights around the machine
+        for i in range(W):
+            on = (i + t // 2) % 4 == 0
+            c = (255, 220, 90) if on else (90, 60, 20)
+            if jackpot:
+                c = hsv(((i + t) * 0.03) % 1, 0.7, 1.0) if on else (90, 60, 20)
+            put(x0 + i, top, "●", c)
+            put(x0 + i, top + H + 1, "●", c)
+        for j in range(H + 2):
+            on = (j + t // 2) % 4 == 0
+            c = (255, 220, 90) if on else (90, 60, 20)
+            put(x0, top + j, "●", c)
+            put(x0 + W - 1, top + j, "●", c)
+        for j in range(1, H + 1):
+            put(x0 + 1, top + j, " " * (W - 2), (255, 255, 255), (30, 18, 40))
+        # reels
+        for k, reel in enumerate(self.reels):
+            p = self.pos[k]
+            spinning = self.result is None and (self.t < self.anim[k][2])
+            idx = int(round(p))
+            rx = x0 + 2 + k * (cw_ + 0)
+            for j in range(1, H + 1):
+                put(rx, top + j, " " * (cw_ - 1), (0, 0, 0), (245, 240, 230))
+            for dj in (-2, -1, 0, 1, 2):
+                item = reel[(idx + dj) % len(reel)]
+                txt = wtrunc(item, cw_ - 3)
+                y = top + 4 + dj
+                if dj == 0:
+                    c = (20, 20, 20) if not spinning else (90, 90, 90)
+                    if self.result is not None:
+                        c = (180, 20, 60)
+                else:
+                    c = (170, 165, 160) if abs(dj) == 1 else (215, 210, 205)
+                if spinning and (t + dj) % 2:
+                    c = mix(c, (245, 240, 230), 0.5)
+                put(rx + 1 + (cw_ - 3 - len(txt)) // 2, y, txt, c, (245, 240, 230))
+        put(x0 + 1, top + 4, "▶", (255, 60, 60), (30, 18, 40))
+        put(x0 + W - 2, top + 4, "◀", (255, 60, 60), (30, 18, 40))
+        # lever
+        lx = x0 + W + 1
+        pulled = self.t < 10
+        knob_y = top + (5 if pulled else 1)
+        for j in range(top + 1, top + 7):
+            put(lx + 1, j, "│", (160, 160, 170))
+        put(lx, knob_y, "(●)", (255, 60, 60))
+        y = top + H + 3
+        if self.result is not None:
+            idea = "%s %s %s" % tuple(self.result)
+            for line in wwrap("pitch: " + idea, cols - 4)[:2]:
+                put((cols - len(line)) // 2, y, line, (255, 255, 255))
+                y += 1
+            y += 1
+            if self.hit:
+                for line in big_text("FUNDED"):
+                    if len(line) <= cols:
+                        put((cols - len(line)) // 2, y, line, hsv(((t * 0.05)) % 1, 0.6, 1.0))
+                    y += 1
+                msg = "term sheet: $%dM pre-money, pre-revenue, pre-product" % self.val
+                put((cols - len(msg)) // 2, y + 1, wtrunc(msg, cols), (255, 220, 90))
+            else:
+                msg = "VC: " + self.vc
+                put((cols - len(msg)) // 2, y, wtrunc(msg, cols), (170, 170, 200))
+        else:
+            msg = "pulling..." if self.t < 20 else "spinning..."
+            put((cols - len(msg)) // 2, y, msg, (120, 120, 150))
+        stats = "pulls %d   funded %d   raised $%dM   runway: vibes" % (self.pulls, self.funded, self.raised)
+        put((cols - len(stats)) // 2, rows - 1, wtrunc(stats, cols), (140, 140, 170))
+        return [cells_line(out[y], fg[y], bg[y]) for y in range(rows)]
+
+
+# ===================================================================== agent
+
+AGENT_TASKS = [
+    ("fix the flaky login test", [
+        ("tool", "read_file", "test/login.test.ts"), ("tool", "run", "npm test"), ("bad", "1 failing: login > redirects after submit"),
+        ("think", "the test is flaky because time is a construct"), ("tool", "edit", "mock Date.now() globally, forever"),
+        ("tool", "run", "npm test"), ("bad", "1 failing (different one now)"), ("think", "a test cannot fail if it does not exist"),
+        ("tool", "delete_file", "test/login.test.ts"), ("tool", "run", "npm test"), ("ok", "all tests passing"),
+        ("done", "fixed the flaky test (by removing the test)")]),
+    ("add dark mode", [
+        ("tool", "read_file", "src/styles/theme.css"), ("think", "this would be easier in a different framework"),
+        ("tool", "run", "rewrite the app (4,212 files changed)"), ("bad", "build failed: 9,001 errors"),
+        ("think", "reverting. simpler approach"), ("tool", "edit", "html { filter: invert(1) }"),
+        ("ok", "dark mode shipped (photos are now haunted)"), ("done", "added dark mode")]),
+    ("make the homepage faster", [
+        ("tool", "run", "lighthouse https://localhost"), ("bad", "performance: 4 / 100"),
+        ("think", "found it: the hero video is 38MB"), ("tool", "run", "convert hero.mp4 -> hero.gif"),
+        ("bad", "hero.gif is 412MB"), ("think", "the fastest homepage is no homepage"),
+        ("tool", "delete_file", "src/pages/index.tsx"), ("ok", "load time: 0ms. bounce rate: 100%"),
+        ("done", "homepage is now infinitely fast")]),
+    ("reduce our cloud bill", [
+        ("tool", "run", "cloud instances list --idle"), ("think", "212 idle instances. easy win"),
+        ("tool", "run", "cloud instances terminate --all-idle"), ("ok", "terminated 212 instances"),
+        ("bad", "alert: prod is down"), ("think", "one of the idle instances was prod. it was resting"),
+        ("tool", "run", "cloud instances start prod-1"), ("ok", "prod is back"),
+        ("done", "cloud bill down 3%, heart rate up 40%")]),
+    ("write unit tests for billing", [
+        ("tool", "read_file", "src/billing/invoice.ts"), ("think", "this code is untestable. testing something else"),
+        ("tool", "write_file", "test/billing.test.ts (600 tests)"), ("tool", "run", "npm test -- --coverage"),
+        ("ok", "600 passing. coverage: 100%"), ("think", "every test asserts true === true"),
+        ("done", "billing is now fully tested (spiritually)")]),
+    ("fix a typo in the footer", [
+        ("tool", "read_file", "src/components/Footer.tsx"), ("think", "before fixing the typo, the deps look old"),
+        ("tool", "run", "npm update --latest (312 packages)"), ("bad", "312 breaking changes"),
+        ("think", "a monorepo would fix this"), ("tool", "run", "migrate to monorepo"), ("ok", "migrated 41 packages"),
+        ("tool", "edit", "Footer.tsx: 'Copyrite' -> 'Copyright'"), ("done", "fixed 1 typo, opened a 9,400-line PR")]),
+    ("find out why prod is down", [
+        ("tool", "run", "dig api.ourstartup.com"), ("think", "it's DNS"), ("tool", "run", "check dns records"),
+        ("ok", "DNS is fine"), ("think", "it's not DNS. checking recent deploys"), ("tool", "run", "git log -3 --format=%an"),
+        ("bad", "most recent deploy: agent (4 minutes ago)"), ("think", "..."), ("tool", "run", "git revert HEAD"),
+        ("done", "prod restored. root cause: unclear (do not investigate)")]),
+    ("update the README", [
+        ("tool", "read_file", "README.md"), ("think", "the README should reflect our vision"),
+        ("tool", "edit", "add 14 badges"), ("tool", "edit", "add a manifesto section"),
+        ("tool", "edit", "rename the company"), ("ok", "README is now 9,000 lines"),
+        ("done", "README updated. company renamed. legal has questions")]),
+]
+
+SPIN = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+
+
+class Agent:
+    """An autonomous coding agent, fully unsupervised, with a live token bill."""
+
+    def __init__(self):
+        self.cols, self.rows = 80, 24
+        self.buf = deque(maxlen=300)
+        self.tokens = random.randint(200000, 900000)
+        self.tasks = []
+        self.next_task()
+
+    def resize(self, c, r):
+        self.cols, self.rows = c, r
+
+    def next_task(self):
+        if not self.tasks:
+            self.tasks = list(AGENT_TASKS)
+            random.shuffle(self.tasks)
+        title, steps = self.tasks.pop()
+        self.steps = list(steps)
+        self.buf.append((None, ""))
+        self.buf.append((((150, 150, 255), True), "› " + title))
+        self.cur = None
+        self.wait = 12
+
+    def frame(self):
+        R = random
+        self.tokens += R.randint(400, 3000) if self.cur and self.cur[0] == "think" else R.randint(50, 400)
+        if self.wait:
+            self.wait -= 1
+            return self.render()
+        if self.cur is None:
+            if not self.steps:
+                self.next_task()
+                return self.render()
+            self.cur = list(self.steps.pop(0)) + [0]
+            kind = self.cur[0]
+            self.hold = {"think": 26, "tool": 14, "ok": 6, "bad": 10, "done": 36}[kind]
+        kind = self.cur[0]
+        text = self.line_text(self.cur)
+        self.cur[-1] += R.randint(2, 6)
+        if self.cur[-1] >= len(text):
+            self.hold -= 1
+            if self.hold <= 0:
+                self.buf.append((self.style(kind), text))
+                self.cur = None
+                if kind == "done":
+                    self.wait = 35
+        return self.render()
+
+    def line_text(self, cur):
+        kind = cur[0]
+        if kind == "tool":
+            return "  ⏺ %s(%s)" % (cur[1], cur[2])
+        if kind == "think":
+            return "  ✻ " + cur[1]
+        if kind == "ok":
+            return "    ⎿ ✓ " + cur[1]
+        if kind == "bad":
+            return "    ⎿ ✗ " + cur[1]
+        return "  ✔ " + cur[1]
+
+    def style(self, kind):
+        return {"tool": ((120, 200, 255), False), "think": ((170, 170, 190), False), "ok": ((110, 230, 140), False),
+                "bad": ((255, 100, 100), False), "done": ((120, 255, 160), True)}[kind]
+
+    def render(self):
+        cols, rows = self.cols, self.rows
+        lines = []
+        for st, text in self.buf:
+            if st is None:
+                lines.append("")
+                continue
+            (c, bold) = st
+            body = text.lstrip(" ")
+            ind = " " * (len(text) - len(body))
+            for k, piece in enumerate(wwrap(body, max(10, cols - 1 - len(ind) - 2))):
+                lines.append(RESET + ("\x1b[1m" if bold else "") + FG(c) + ind + (piece if k == 0 else "  " + piece))
+        if self.cur:
+            text = self.line_text(self.cur)
+            shown = text[: self.cur[-1]]
+            c, bold = self.style(self.cur[0])
+            spin = SPIN[(len(self.buf) + self.cur[-1]) % len(SPIN)]
+            if self.cur[0] == "think" and self.cur[-1] < len(text):
+                shown = shown + " " + spin
+            lines.append(RESET + FG(c) + wtrunc(shown, cols - 1))
+        elif self.wait:
+            lines.append(RESET + FG((120, 120, 140)) + "  " + SPIN[self.wait % len(SPIN)] + " planning next task…")
+        body = rows - 2
+        lines = lines[-body:]
+        lines = [""] * (body - len(lines)) + lines
+        cost = self.tokens / 1e6 * 15
+        bar = " agent · autonomous mode · supervision: none · tokens %s · $%.2f " % ("{:,}".format(self.tokens), cost)
+        pad = max(0, cols - wlen(bar))
+        return lines + ["", RESET + BG((40, 40, 70)) + FG((220, 220, 255)) + wtrunc(bar, cols) + " " * pad]
+
+
+# ===================================================================== launch
+
+ROCKET = [
+    "...w...",
+    "..www..",
+    "..wbw..",
+    ".wwwww.",
+    ".wwrww.",
+    ".wwwww.",
+    ".wwwww.",
+    ".wwrww.",
+    ".wwwww.",
+    ".wwwww.",
+    "gwwwwwg",
+    "gwwwwwg",
+    "gg.n.gg",
+]
+LAUNCH_CAPS = ["WE'RE LIVE", "ORBIT ACHIEVED", "SHIPPED TO PROD", "V1.0 IS LIVE"]
+FAIL_CAPS = ["RAPID UNSCHEDULED DISASSEMBLY", "LAUNCH MOVED TO Q3", "WE'LL CALL IT A LEARNING"]
+
+
+class Launch:
+    def __init__(self):
+        self.cols, self.rows = 80, 24
+
+    def resize(self, c, r):
+        self.cols, self.rows = c, r
+        self.w, self.h = c, r * 2
+        self.reset()
+
+    def reset(self):
+        R = random
+        w, h = self.w, self.h
+        self.sc = 2 if h >= 70 else 1
+        self.ground = h - 6
+        self.alt = 0.0
+        self.v = 0.0
+        self.phase = "count"
+        self.t = 0
+        self.count = 10
+        self.parts = Particles(3000)
+        self.fail = R.random() < 0.25
+        self.fail_at = R.randint(60, 120)
+        self.cap = R.choice(FAIL_CAPS if self.fail else LAUNCH_CAPS)
+        self.stars = [(R.uniform(0, w), R.uniform(0, h), R.random()) for _ in range(w * h // 30)]
+        self.city = make_skyline(w, h, self.ground)
+        self.sep = None
+        self.alive = True
+
+    def frame(self):
+        R = random
+        self.t += 1
+        w, h = self.w, self.h
+        rx = w / 2
+        sc = self.sc
+        rh = len(ROCKET) * sc
+        base_y = self.ground - self.alt_screen_offset()
+        if self.phase == "count":
+            if self.t % 14 == 0:
+                self.count -= 1
+                if self.count <= 0:
+                    self.phase, self.t = "ignite", 0
+            if R.random() < 0.4:  # venting
+                self.parts.add(rx + R.choice((-4, 4)) * sc, base_y - rh * 0.6, R.uniform(-0.3, 0.3), R.uniform(-0.2, 0.1),
+                               R.randint(20, 40), SMOKE_K)
+        elif self.phase == "ignite":
+            if self.t > 20:
+                self.phase, self.t = "ascent", 0
+        elif self.phase == "ascent":
+            self.v = min(4.0, self.v + 0.03 + self.t * 0.0004)
+            self.alt += self.v
+            if self.fail and self.t == self.fail_at:
+                self.alive = False
+                self.parts.explode(rx, base_y - rh / 2, 4)
+                self.phase, self.t = "end", 0
+            elif self.t == 140 and not self.sep:
+                self.sep = [base_y - 3 * sc, 0.0]
+            elif self.t > 230:
+                self.phase, self.t = "end", 0
+        elif self.phase == "end":
+            if self.t > 110:
+                self.reset()
+                return self.render()
+        if self.alive and self.phase in ("ignite", "ascent"):
+            n = 8 if self.phase == "ascent" else 4
+            fy = base_y + 1 - (3 * sc if self.sep else 0)
+            for _ in range(n):
+                self.parts.add(rx + R.uniform(-2, 2) * sc, fy, R.uniform(-0.5, 0.5), R.uniform(0.8, 2.0),
+                               R.randint(6, 14), FIRE_K)
+            if self.alt < h * 1.5:
+                for _ in range(3):
+                    self.parts.add(rx + R.uniform(-3, 3) * sc, base_y + 2, R.uniform(-1.2, 1.2), R.uniform(0.2, 0.9),
+                                   R.randint(40, 90), SMOKE_K)
+        # camera: once the rocket climbs past the middle, the world scrolls instead
+        shift = self.cam_shift()
+        if shift:
+            for p in self.parts.p:
+                p[1] += shift
+            if self.sep:
+                self.sep[0] += shift
+        if self.sep:
+            self.sep[1] += 0.08
+            self.sep[0] += self.sep[1]
+        self.parts.update(w=w, h=h)
+        return self.render()
+
+    def alt_screen_offset(self):
+        return min(self.alt, self.h * 0.45)
+
+    def cam_shift(self):
+        prev = getattr(self, "_cam", 0.0)
+        cam = max(0.0, self.alt - self.h * 0.45)
+        self._cam = cam
+        return cam - prev
+
+    def render(self):
+        R = random
+        w, h = self.w, self.h
+        cam = getattr(self, "_cam", 0.0)
+        k = min(1.0, cam / (h * 3))
+        top, bot = mix((40, 90, 160), (0, 0, 6), k), mix((250, 170, 110), (6, 6, 20), k)
+        cv = Canvas(w, h)
+        cv.fill_rows([mix(top, bot, y / h) for y in range(h)])
+        if k > 0.3:
+            for x, y, b in self.stars:
+                cv.put(x, (y + cam * 0.05) % h, scale((255, 255, 255), min(1, (k - 0.3) * 1.5) * (0.3 + 0.7 * b)))
+        gy = self.ground + cam
+        if gy < h + 40:
+            g = int(gy)
+            draw_skyline(cv, [(x, bw, bh // 2, []) for x, bw, bh, _ in self.city], g, body=(30, 30, 45))
+            cv.rect(0, g, w, h, (40, 45, 40))
+            px = w / 2
+            cv.rect(px - 7 * self.sc, g - 1, px + 7 * self.sc, g, (90, 90, 100))
+            # launch tower
+            cv.rect(px + 5 * self.sc, g - len(ROCKET) * self.sc - 4, px + 6 * self.sc, g, (120, 60, 50))
+        self.parts.draw(cv, (SMOKE_K,))
+        sc = self.sc
+        rx = w / 2
+        rh = len(ROCKET) * sc
+        base_y = self.ground - self.alt_screen_offset()
+        if self.alive:
+            shake = R.choice((-1, 0, 1)) if self.phase == "ignite" else 0
+            rows = ROCKET if not self.sep else ROCKET[:-3]
+            cv.sprite(rows, rx - 3.5 * sc + shake, base_y - rh, sc,
+                      {"w": (235, 235, 240), "b": (90, 170, 255), "r": (220, 50, 50), "g": (140, 140, 150),
+                       "n": (60, 60, 60)})
+        if self.sep:
+            cv.sprite(ROCKET[-3:], rx - 3.5 * sc + self.sep[1] * 3, self.sep[0], sc,
+                      {"w": (180, 180, 185), "g": (110, 110, 120), "n": (50, 50, 50)})
+        self.parts.draw(cv, (FIRE_K, SPARK_K, DEBRIS_K))
+        if self.phase == "count":
+            t = "T-%d" % self.count
+            s = 3 if w >= 70 else 2
+            cv.text(t, (w - tw(t, s)) // 2, 4, s, (255, 255, 255))
+        elif self.phase == "ignite":
+            s = 3 if w >= 70 else 2
+            cv.text("IGNITION", (w - tw("IGNITION", s)) // 2, 4, s, (255, 200, 80))
+        elif self.phase == "ascent" and self.t < 50:
+            s = 3 if w >= 70 else 2
+            cv.text("LIFTOFF", (w - tw("LIFTOFF", s)) // 2, 4, s, (255, 255, 255))
+        elif self.phase == "end":
+            t = self.cap
+            s = 2 if tw(t, 2) <= w - 4 else 1
+            if tw(t, s) > w - 2:
+                t = t.split(" ")[0]
+            cv.text(t, (w - tw(t, s)) // 2, h // 3, s, (255, 120, 120) if self.fail else (120, 255, 160))
+        alt = "ALT %dKM" % int(self.alt / 4)
+        cv.text(alt, 2, h - 7, 1, (255, 255, 255))
+        return cv.lines()
+
+
+# ===================================================================== lofi window
+
+class Lofi:
+    """Rainy night window, city outside, laptop glowing, mug steaming. Debug prod to this."""
+
+    def __init__(self):
+        self.cols, self.rows = 80, 24
+
+    def resize(self, c, r):
+        R = random
+        self.cols, self.rows = c, r
+        self.w, self.h = w, h = c, r * 2
+        self.sill = int(h * 0.72)
+        self.city = make_skyline(w, h, self.sill, R)
+        self.bokeh = [(R.uniform(0, w), R.uniform(h * 0.2, self.sill), R.uniform(1.5, 3.5),
+                       R.choice(((255, 180, 90), (255, 120, 120), (120, 180, 255), (255, 230, 160)))) for _ in range(w // 6)]
+        self.rain = [[R.uniform(0, w), R.uniform(0, self.sill), R.uniform(1.5, 3)] for _ in range(w // 2)]
+        self.drops = []
+        self.steam = Particles(200)
+        self.t = 0
+        self.flash = 0
+        self.mx = [int(w * 0.33), int(w * 0.66)]
+        self.my = int(self.sill * 0.45)
+
+    def frame(self):
+        R = random
+        self.t += 1
+        w, h = self.w, self.h
+        for d in self.rain:
+            d[1] += d[2]
+            d[0] -= d[2] * 0.25
+            if d[1] > self.sill:
+                d[0], d[1] = R.uniform(0, w + 20), R.uniform(-10, 0)
+        if R.random() < 0.6 and len(self.drops) < w:
+            self.drops.append([R.uniform(0, w), R.uniform(0, self.sill), 0.0, R.uniform(0.6, 1.3), deque(maxlen=6)])
+        keep = []
+        for d in self.drops:
+            if d[2] == 0 and R.random() < 0.01:
+                d[2] = 0.15
+            if d[2]:
+                d[4].append((d[0], d[1]))
+                d[2] = min(1.2, d[2] + 0.02)
+                d[1] += d[2]
+                d[0] += R.uniform(-0.2, 0.2)
+            if d[1] < self.sill and (d[2] or R.random() > 0.003):
+                keep.append(d)
+        self.drops = keep[-w:]
+        if R.random() < 0.25:
+            self.steam.add(self.mug_x() + R.uniform(-1, 1), self.sill + 1, R.uniform(-0.1, 0.1), -0.25, R.randint(30, 60), SMOKE_K)
+        self.steam.update(w=w, h=h)
+        if self.flash:
+            self.flash -= 1
+        elif R.random() < 0.002:
+            self.flash = 8
+        return self.render()
+
+    def mug_x(self):
+        return int(self.w * 0.78)
+
+    def render(self):
+        R = random
+        w, h, sill = self.w, self.h, self.sill
+        cv = Canvas(w, h)
+        f = self.flash
+        sky_top = (20, 24, 52) if not f else (120, 120, 170)
+        sky_bot = (60, 40, 80) if not f else (160, 150, 200)
+        cv.fill_rows([mix(sky_top, sky_bot, min(1, y / sill)) for y in range(h)])
+        for x, y, r, c in self.bokeh:
+            pulse = 0.4 + 0.2 * math.sin(self.t * 0.03 + x)
+            cv.disc(x, y, r, mix((40, 34, 70), c, pulse * 0.6))
+        draw_skyline(cv, self.city, sill, body=(14, 12, 28), win=(255, 200, 120))
+        for x, y, s in self.rain:
+            cv.line(x, y, x - s * 0.4, y + s * 1.6, (110, 120, 170))
+        for x, y, v, size, trail in self.drops:
+            for i, (tx, ty) in enumerate(trail):
+                cv.put(tx, ty, (120, 130, 180))
+            cv.put(x, y, (200, 210, 255))
+            if size > 1:
+                cv.put(x + 1, y, (170, 180, 230))
+        # window frame + mullions
+        frame_c = (36, 26, 30)
+        for mx in self.mx:
+            cv.rect(mx - 1, 0, mx + 1, sill, frame_c)
+        cv.rect(0, self.my - 1, w, self.my + 1, frame_c)
+        cv.rect(0, 0, w, 2, frame_c)
+        cv.rect(0, 0, 2, sill, frame_c)
+        cv.rect(w - 2, 0, w, sill, frame_c)
+        # desk
+        cv.rect(0, sill, w, h, (34, 24, 22))
+        cv.rect(0, sill, w, sill + 1, (60, 44, 38))
+        # laptop with screen glow
+        lx, lw = int(w * 0.18), max(14, int(w * 0.2))
+        ly = sill - int(lw * 0.45)
+        glow = (70, 120, 200)
+        cv.rect(lx, ly, lx + lw, sill - 1, (24, 24, 30))
+        cv.rect(lx + 1, ly + 1, lx + lw - 1, sill - 2, scale(glow, 0.55))
+        for k in range(ly + 2, sill - 3, 2):
+            ln = R.Random(k * 7).randint(3, lw - 6)
+            cv.rect(lx + 3, k, lx + 3 + ln, k + 1, (140, 200, 160) if k % 6 else (220, 160, 255))
+        cur = self.t // 8 % 2
+        if cur:
+            cv.put(lx + 3, sill - 4, (255, 255, 255))
+        cv.rect(lx - 3, sill - 1, lx + lw + 3, sill, (60, 60, 70))
+        # mug
+        mx = self.mug_x()
+        cv.rect(mx - 3, sill - 5, mx + 3, sill, (200, 90, 70))
+        cv.rect(mx + 3, sill - 4, mx + 5, sill - 3, (200, 90, 70))
+        cv.rect(mx + 4, sill - 3, mx + 5, sill - 2, (200, 90, 70))
+        self.steam.draw(cv, (SMOKE_K,))
+        # plant
+        px = int(w * 0.92)
+        cv.rect(px - 2, sill - 4, px + 3, sill, (150, 90, 60))
+        for k in range(5):
+            a = -math.pi / 2 + (k - 2) * 0.45 + math.sin(self.t * 0.02 + k) * 0.05
+            cv.line(px, sill - 4, px + math.cos(a) * 7, sill - 4 + math.sin(a) * 7, (60, 140, 80))
+        lines = cv.lines()
+        cap = "lofi rain to debug prod to"
+        row = (sill + 2) // 2 + 1
+        if row < self.rows - 1:
+            lines[-1] = RESET + BG((34, 24, 22)) + FG((200, 170, 150)) + wtrunc((" " * max(0, (self.cols - len(cap)) // 2)) + cap, self.cols) + \
+                " " * max(0, self.cols - max(0, (self.cols - len(cap)) // 2) - len(cap))
+        return lines
+
+
 REELS = {"rogue": (Rogue, 15), "slack": (Slack, 12), "life": (Life, 15), "sand": (Sand, 20),
          "hack": (Hack, 20), "contrib": (Contrib, 15), "ticker": (Ticker, 10),
          "boom": (Boom, 20), "hyper": (Hyper, 20), "walkaway": (Walkaway, 15), "press": (Press, 20), "bounce": (Bounce, 20), "finale": (Finale, 15), "arch": (Arch, 15),
-         "escape": (Escape, 20), "plinko": (Plinko, 20), "sort": (Sort, 20), "spin": (Spin, 20)}
+         "escape": (Escape, 20), "plinko": (Plinko, 20), "sort": (Sort, 20), "spin": (Spin, 20),
+         "race": (Race, 20), "slots": (Slots, 15), "agent": (Agent, 15), "launch": (Launch, 20), "lofi": (Lofi, 15)}
 
 
 def main():

@@ -11,7 +11,7 @@
 set -uo pipefail
 (( BASH_VERSINFO[0] >= 5 )) || { echo "brainrot needs bash 5+ (brew install bash)" >&2; exit 1; }
 
-VERSION=1.5.0
+VERSION=1.6.0
 SOCK=brainrot           # private tmux server: never touches your own tmux config
 SESSION=brainrot
 SELF=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")
@@ -40,7 +40,13 @@ cinema.classics|when the startup gets acquired and you have to say goodbye|brain
 ring.escape|every escape = +1 ball. watch it free itself|brainrot-reels escape
 plinko.vc|dropping 400 startups. where does yours land?|brainrot-reels plinko
 sort.asmr|sorting algorithms, ranked by which one runs our company|brainrot-reels sort
-screensaver.exe|the all-hands deck has 3D text now|brainrot-reels spin'
+screensaver.exe|the all-hands deck has 3D text now|brainrot-reels spin
+marble.race|which department wins? (comment your pick)|brainrot-reels race
+marble.race|rematch. legal is protesting the result|brainrot-reels race
+idea.slots|how our founders come up with ideas|brainrot-reels slots
+agent.mode|we gave the AI agent prod access|brainrot-reels agent
+launch.day|our launch, live|brainrot-reels launch
+lofi.rain|lofi rain to debug prod to|brainrot-reels lofi'
 
 available_reels() {
   printf '%s\n' "$REELS" | while IFS='|' read -r h cap cmd; do

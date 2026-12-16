@@ -54,6 +54,11 @@ Built in (`brainrot-reels <name>`, also runnable on their own):
 | `plinko` | A startup Galton board. Watch the bell curve of outcomes (IPO, PIVOT, ZOMBIE...) build up. |
 | `sort` | Sorting algorithms visualized, each with a job at the company (bogo sort is roadmap planning). |
 | `spin` | Chunky extruded 3D text spinning like a 90s screensaver: SHIP IT, LGTM, ZERO BUGS. |
+| `race` | A marble race between departments (INTERN, CTO, LEGAL, QA...), with a live leaderboard and a running win tally. |
+| `slots` | A slot machine for startup ideas ("a DAO for grandmas but serverless"). Sometimes it gets FUNDED. |
+| `agent` | An autonomous coding agent, unsupervised, solving tasks in the worst possible way, with a live token bill. |
+| `launch` | Countdown, ignition, liftoff, staging, space. One in four launches ends in rapid unscheduled disassembly. |
+| `lofi` | A rainy night window: city lights, drops sliding down the glass, laptop glow, a steaming mug, occasional lightning. |
 
 
 ## License
