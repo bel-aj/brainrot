@@ -11,7 +11,7 @@
 set -uo pipefail
 (( BASH_VERSINFO[0] >= 5 )) || { echo "brainrot needs bash 5+ (brew install bash)" >&2; exit 1; }
 
-VERSION=1.3.0
+VERSION=1.3.1
 SOCK=brainrot           # private tmux server: never touches your own tmux config
 SESSION=brainrot
 SELF=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")
@@ -35,14 +35,11 @@ eng.general|#eng-general at 4:59pm on a friday|brainrot-reels slack
 conway.daily|emergent behavior (our org chart)|brainrot-reels life
 sand.asmr|oddly satisfying: watching the runway drain|brainrot-reels sand
 mr.robot.irl|me fixing prod with sudo and confidence|brainrot-reels hack
-snek.ai|our AI agent, fully autonomous, zero supervision|brainrot-reels snake
 gh.streak|your commit graph, but it is on fire|brainrot-reels contrib
 startup.markets|markets are open (they are not)|brainrot-reels ticker
 kaboom.daily|me after mass-closing 400 jira tickets|brainrot-reels boom
 light.speed|leaving the all-hands as fast as possible|brainrot-reels hyper
 main.character|the senior dev after merging to main on friday|brainrot-reels walkaway
-storytime.fm|AITA? (story time + gameplay)|brainrot-reels runner
-storytime.fm|part 2 bc yall asked|brainrot-reels runner
 press.asmr|hydraulic press vs our quarterly goals|brainrot-reels press
 corner.watch|waiting for product-market fit like|brainrot-reels bounce
 cinema.classics|when the startup gets acquired and you have to say goodbye|brainrot-reels finale'
