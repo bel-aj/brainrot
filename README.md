@@ -51,7 +51,6 @@ Built in (`brainrot-reels <name>`, also runnable on their own):
 | `finale` | Classic film endings: a black-and-white foggy runway farewell and a technicolor sunset, each ending on THE END. |
 | `arch` | Fake system design diagrams that draw themselves, then run live traffic. Services catch fire, get fixed, and the whole thing gets scrapped for v2. |
 
-Also cmatrix, asciiquarium, tty-clock, and fortune + cowsay.
 
 ## License
 
