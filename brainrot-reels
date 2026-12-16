@@ -18,6 +18,7 @@ usage: brainrot-reels <reel>
   press    satisfying hydraulic press crushing things
   bounce   a bouncing logo going for the corner
   finale   classic film endings: a foggy runway farewell, a technicolor sunset, THE END
+  arch     fake system design diagrams, live traffic, incidents, endless redesigns
 
 Press q to quit when run on its own.
 """
@@ -2960,10 +2961,377 @@ class Finale:
 
 # ===================================================================== main
 
+# ===================================================================== arch
+
+ARCH_LAYERS = [
+    ("clients", (120, 220, 255), ["web app", "iOS app", "android app", "CLI", "enterprise customer", "chrome ext",
+                                  "smart fridge", "admin panel", "zapier", "partner API", "the intern's script"]),
+    ("edge", (190, 150, 255), ["CDN", "load balancer", "API gateway", "nginx (2014)", "rate limiter", "WAF",
+                               "BFF", "service mesh"]),
+    ("services", (110, 240, 160), ["auth-svc", "users-svc", "billing-svc", "feed-svc", "notif-svc", "AI wrapper",
+                                   "search-svc", "graphql layer", "legacy monolith", "cron.sh", "LLM router",
+                                   "webhook-svc", "pdf-svc", "agent swarm", "feature flags", "the microservice",
+                                   "workflow engine", "email-svc"]),
+    ("data", (255, 190, 90), ["postgres", "redis", "kafka", "S3", "elasticsearch", "mongo (why)", "google sheet",
+                              "dave's laptop", "vector DB", "a CSV", "prod-replica-old", "/tmp", "snowflake",
+                              "sqlite (prod)", "dynamo", "clickhouse"]),
+]
+ARCH_TITLES = ["SYSTEM DESIGN v%d (FINAL)", "ARCHITECTURE v%d (FINAL) (FINAL2)", "how it works (simplified) v%d",
+               "infra diagram for the series A deck, v%d", "web-scale architecture v%d (we have 40 users)",
+               "the rewrite, but in rust this time (v%d)", "whiteboard from the offsite v%d",
+               "what the CTO drew on a napkin v%d"]
+ARCH_NOTES = ["TODO: scale", "?? who owns this", "SPOF (it's fine)", "add AI here", "do we need this",
+              "temporary (2019)", "works on my machine", "magic happens here", "ask dave", "eventually consistent",
+              "deprecated?", "don't touch", "10x engineer zone", "cache everything", "make it serverless"]
+ARCH_INCIDENTS = ["p99: 38s", "OOMKilled", "CrashLoopBackOff", "503s", "disk 100%", "cert expired",
+                  "rate limited", "DNS (always DNS)", "N+1 query", "connection pool full", "infinite retry loop"]
+ARCH_FIXES = ["restarted it", "added replicas", "blamed DNS", "reverted friday", "turned it off and on",
+              "bumped the timeout", "cleared the cache", "rolled back", "added an index", "asked dave"]
+ARCH_SCRAP = ["new plan:", "ok hear me out:", "scrapping it. v%d:", "the CTO read a blog post:",
+              "what if we used kubernetes:", "back to the whiteboard:"]
+
+
+class Arch:
+    U, D, L, R = 1, 2, 4, 8
+    GLYPH = {1: "│", 2: "│", 3: "│", 4: "─", 8: "─", 12: "─", 10: "╭", 6: "╮", 9: "╰", 5: "╯",
+             11: "├", 7: "┤", 14: "┬", 13: "┴", 15: "┼"}
+    BGC = (10, 22, 44)
+    DOT = (32, 56, 92)
+    WIRE = (95, 140, 200)
+
+    def __init__(self):
+        self.cols, self.rows = 80, 24
+        self.version = random.randint(3, 9)
+        self.fresh = True
+
+    def resize(self, c, r):
+        self.cols, self.rows = c, r
+        self.build()
+
+    # ------------------------------------------------------------ layout
+    def build(self):
+        R = random
+        cols, rows = self.cols, self.rows
+        top, H = 2, max(4, rows - 4)
+        layers = ARCH_LAYERS if cols >= 72 else [ARCH_LAYERS[0], ARCH_LAYERS[2], ARCH_LAYERS[3]]
+        nl = len(layers)
+        bw = max(8, min(22, (cols - 4) // nl - 6))
+        gap = max(4, (cols - nl * bw) // (nl + 1))
+        cap = max(1, (H + 1) // 4)
+        ranges = {"clients": (2, 4), "edge": (1, 2), "services": (3, 6), "data": (2, 5)}
+        self.nodes, self.layers, self.layer_names = [], [], []
+        for li, (kind, color, names) in enumerate(layers):
+            lo, hi = ranges[kind]
+            n = min(cap, R.randint(lo, hi))
+            picks = R.sample(names, n)
+            x = gap + li * (bw + gap)
+            ids = []
+            for k, name in enumerate(picks):
+                slot = H / n
+                y = top + int(slot * (k + 0.5)) - 1
+                self.nodes.append({"x": x, "y": y, "w": bw, "label": name, "color": color, "layer": li,
+                                   "idx": k, "n": n, "flash": 0, "bad": None, "out": []})
+                ids.append(len(self.nodes) - 1)
+            self.layers.append(ids)
+            self.layer_names.append(kind.upper())
+        # edges: every node gets at least one incoming, sources fan out 1-2
+        self.edges = []
+        for li in range(nl - 1):
+            src, dst = self.layers[li], self.layers[li + 1]
+            pairs = set()
+            for d in dst:
+                pairs.add((R.choice(src), d))
+            for s in src:
+                for d in R.sample(dst, min(len(dst), R.randint(1, 2))):
+                    pairs.add((s, d))
+            for s, d in sorted(pairs):
+                self.add_edge(s, d)
+        # sticky notes in empty spots under/over boxes
+        self.notes = []
+        for _ in range(R.randint(1, 3)):
+            node = self.nodes[R.randrange(len(self.nodes))]
+            text = R.choice(ARCH_NOTES)
+            for ny in (node["y"] + 3, node["y"] - 1):
+                if top <= ny < top + H and node["x"] + len(text) + 4 < cols and not self.blocked(node["x"], ny, len(text) + 2):
+                    self.notes.append((node["x"] + 1, ny, "↑ " + text if ny > node["y"] else "↓ " + text))
+                    break
+        self.title = R.choice(ARCH_TITLES) % self.version
+        self.t = 0
+        self.phase = "draw"
+        self.draw_len = len(self.nodes) * 3 + len(self.edges) * 2 + 10
+        self.live_len = R.randint(330, 450)
+        self.packets = []
+        self.incident = None
+        self.next_incident = R.randint(60, 150)
+        self.reqs, self.p99, self.cost = R.randint(800, 4000), R.randint(60, 180), R.randint(2000, 9000)
+        self.masks = None
+
+    def blocked(self, x, y, w):
+        for n in self.nodes:
+            if n["y"] <= y <= n["y"] + 2 and x < n["x"] + n["w"] + 1 and n["x"] < x + w:
+                return True
+        for e in self.edges:
+            for (px, py) in e["path"]:
+                if py == y and x <= px < x + w:
+                    return True
+        return any(ny == y and nx < x + w and x < nx + len(t) + 2 for nx, ny, t in getattr(self, "notes", []))
+
+    def add_edge(self, s, d):
+        A, B = self.nodes[s], self.nodes[d]
+        x0, x1 = A["x"] + A["w"], B["x"] - 1
+        span = max(1, x1 - x0 - 2)
+        cx = x0 + 1 + (B["idx"] * span) // max(1, B["n"])
+        ya, yb = A["y"] + 1, B["y"] + 1
+        path = [(x, ya) for x in range(x0, cx + 1)]
+        step = 1 if yb >= ya else -1
+        path += [(cx, y) for y in range(ya + step, yb + step, step)] if yb != ya else []
+        path += [(x, yb) for x in range(cx + 1, x1 + 1)]
+        e = {"s": s, "d": d, "path": path}
+        A["out"].append(len(self.edges))
+        self.edges.append(e)
+
+    def mask_grid(self, edges_shown):
+        m = {}
+        for e, n in edges_shown:
+            p = e["path"][:n]
+            for i in range(len(p) - 1):
+                (ax, ay), (bx, by) = p[i], p[i + 1]
+                if bx > ax:
+                    da, db = self.R, self.L
+                elif bx < ax:
+                    da, db = self.L, self.R
+                elif by > ay:
+                    da, db = self.D, self.U
+                else:
+                    da, db = self.U, self.D
+                m[(ax, ay)] = m.get((ax, ay), 0) | da
+                m[(bx, by)] = m.get((bx, by), 0) | db
+            if len(p) == 1:
+                m[p[0]] = m.get(p[0], 0) | self.R
+            if p:
+                m[p[0]] = m.get(p[0], 0) | self.L  # attach to the box border
+        return m
+
+    # ------------------------------------------------------------ sim
+    def spawn(self):
+        starts = [i for i in self.layers[0] if self.nodes[i]["out"]]
+        if not starts:
+            return
+        n = self.nodes[random.choice(starts)]
+        hue = random.random()
+        self.packets.append([random.choice(n["out"]), 0.0, random.uniform(0.6, 1.3), hsv(hue, 0.5, 1.0)])
+
+    def step_packets(self):
+        bad = self.incident["node"] if self.incident else None
+        keep, queued = [], {}
+        for p in self.packets:
+            e = self.edges[p[0]]
+            L = len(e["path"])
+            if e["d"] == bad:
+                # pile up at the broken box
+                q = queued.get(p[0], 0)
+                stop = max(0, L - 1 - q)
+                p[1] = min(p[1] + p[2], stop)
+                if p[1] >= stop:
+                    queued[p[0]] = q + 1
+                keep.append(p)
+                continue
+            p[1] += p[2]
+            if p[1] >= L:
+                node = self.nodes[e["d"]]
+                node["flash"] = 4
+                if node["out"] and random.random() < 0.9:
+                    p[0], p[1] = random.choice(node["out"]), 0.0
+                    keep.append(p)
+                continue
+            keep.append(p)
+        self.packets = keep[-160:]
+
+    def step_live(self):
+        R = random
+        if R.random() < 0.35:
+            self.spawn()
+        self.step_packets()
+        inc = self.incident
+        if inc is None:
+            self.next_incident -= 1
+            if self.next_incident <= 0:
+                cands = [i for li in self.layers[1:] for i in li]
+                k = R.choice(cands)
+                self.incident = {"node": k, "t": R.randint(70, 110), "msg": R.choice(ARCH_INCIDENTS), "fix": None}
+                self.nodes[k]["bad"] = self.incident["msg"]
+        else:
+            inc["t"] -= 1
+            if inc["t"] == 25:
+                inc["fix"] = R.choice(ARCH_FIXES)
+                self.nodes[inc["node"]]["bad"] = "fixed: " + inc["fix"]
+            if inc["t"] <= 0:
+                self.nodes[inc["node"]]["bad"] = None
+                self.incident = None
+                self.next_incident = R.randint(80, 180)
+        # metrics jitter
+        broken = self.incident and not self.incident["fix"]
+        self.reqs = min(6000, max(300, int(self.reqs * R.uniform(0.97, 1.03) * (0.98 if broken else 1.0))))
+        target = 9000 if broken else 120
+        self.p99 = int(self.p99 + (target - self.p99) * (0.08 if broken else 0.15) + R.randint(-4, 4))
+        self.p99 = max(20, self.p99)
+        if R.random() < 0.05:
+            self.cost += R.randint(1, 60)
+
+    # ------------------------------------------------------------ render
+    def frame(self):
+        if self.fresh:
+            self.fresh = False
+            self.build()
+        self.t += 1
+        R = random
+        if self.phase == "draw":
+            if self.t >= self.draw_len:
+                self.phase, self.t = "live", 0
+                self.masks = self.mask_grid([(e, len(e["path"])) for e in self.edges])
+        elif self.phase == "live":
+            self.step_live()
+            if self.t >= self.live_len:
+                self.phase, self.t = "scrap", 0
+                self.scrap_msg = R.choice(ARCH_SCRAP)
+                if "%d" in self.scrap_msg:
+                    self.scrap_msg %= self.version + 1
+        elif self.phase == "scrap" and self.t >= 30:
+            self.version += 1
+            self.build()
+        return self.render()
+
+    def render(self):
+        cols, rows = self.cols, self.rows
+        bg = self.BGC
+        ch = [[" "] * cols for _ in range(rows)]
+        fg = [[self.DOT] * cols for _ in range(rows)]
+        bgs = [[bg] * cols for _ in range(rows)]
+        for y in range(1, rows - 1, 2):
+            for x in range(2, cols, 4):
+                ch[y][x] = "·"
+
+        def put(x, y, s, c, b=None, bold=False):
+            if not 0 <= y < rows:
+                return
+            for i, k in enumerate(s):
+                if 0 <= x + i < cols:
+                    ch[y][x + i] = k
+                    fg[y][x + i] = c
+                    if b:
+                        bgs[y][x + i] = b
+
+        # how much is revealed
+        if self.phase == "draw":
+            budget = self.t
+            nboxes = min(len(self.nodes), budget // 3)
+            rem = max(0, budget - len(self.nodes) * 3)
+            shown = []
+            for k, e in enumerate(self.edges):
+                n = (rem - k * 2) * 6
+                if n <= 0:
+                    break
+                shown.append((e, min(len(e["path"]), n)))
+            masks = self.mask_grid(shown)
+            nnotes = 0
+        else:
+            nboxes, masks, nnotes = len(self.nodes), self.masks, len(self.notes)
+            shown = [(e, len(e["path"])) for e in self.edges]
+
+        for (x, y), m in masks.items():
+            if 0 <= x < cols and 0 <= y < rows:
+                ch[y][x] = self.GLYPH.get(m, "·")
+                fg[y][x] = self.WIRE
+        for e, n in shown:
+            if n == len(e["path"]):
+                x, y = e["path"][-1]
+                put(x, y, "▶", self.WIRE)
+
+        # packets
+        if self.phase != "draw":
+            for p in self.packets:
+                e = self.edges[p[0]]
+                path = e["path"]
+                i = min(len(path) - 1, int(p[1]))
+                x, y = path[i]
+                stalled = self.incident and e["d"] == self.incident["node"] and not self.incident["fix"]
+                put(x, y, "●", (255, 80, 80) if stalled else p[3])
+
+        # boxes
+        for k, n in enumerate(self.nodes[:nboxes]):
+            x, y, w = n["x"], n["y"], n["w"]
+            col = n["color"]
+            if n["flash"]:
+                col = mix(col, (255, 255, 255), n["flash"] / 5)
+                n["flash"] -= 1
+            fill = scale(n["color"], 0.12)
+            label = n["label"]
+            if n["bad"]:
+                fixing = n["bad"].startswith("fixed")
+                if fixing:
+                    col, fill = (120, 255, 150), (20, 60, 35)
+                else:
+                    blink = (self.t // 4) % 2
+                    col = (255, 70, 70) if blink else (255, 160, 60)
+                    fill = (70, 12, 12)
+            inner = w - 2
+            put(x, y, "╭" + "─" * inner + "╮", col)
+            txt = wtrunc(label, inner - 2) if len(label) <= inner - 2 else wtrunc(label, inner)
+            pad = (inner - len(txt)) // 2
+            put(x, y + 1, "│", col)
+            put(x + 1, y + 1, " " * inner, (240, 245, 255), fill)
+            put(x + 1 + pad, y + 1, txt, (240, 245, 255), fill)
+            put(x + w - 1, y + 1, "│", col)
+            put(x, y + 2, "╰" + "─" * inner + "╯", col)
+            if n["bad"]:
+                tag = " " + wtrunc(n["bad"], max(4, w + 4)) + " "
+                tc = (120, 255, 150) if n["bad"].startswith("fixed") else (255, 255, 255)
+                tb = (20, 90, 45) if n["bad"].startswith("fixed") else (200, 30, 30)
+                put(x + max(0, (w - len(tag)) // 2), y + 3 if y + 3 < rows - 2 else y - 1, tag, tc, tb)
+
+        # sticky notes
+        for nx, ny, text in self.notes[:nnotes]:
+            put(nx, ny, " " + text + " ", (40, 30, 0), (250, 220, 90))
+
+        # layer headers
+        if nboxes:
+            for li, ids in enumerate(self.layers):
+                n0 = self.nodes[ids[0]]
+                put(n0["x"] + 1, 1, self.layer_names[li], scale(n0["color"], 0.7))
+
+        # title + status
+        title = " " + self.title + " "
+        if self.phase == "draw":
+            title = title[:max(1, int(len(title) * min(1.0, self.t / 12)))]
+        put(1, 0, wtrunc(title, cols - 2), (255, 255, 255), (30, 60, 110))
+        if self.phase != "draw":
+            broken = self.incident and not self.incident["fix"]
+            dot = "●" if self.t % 10 < 6 else " "
+            status = " %s %s req/s   p99 %s   uptime %s   cloud bill $%s/mo   %s " % (
+                dot, "{:,}".format(self.reqs), ("%.1fs" % (self.p99 / 1000)) if self.p99 >= 1000 else "%dms" % self.p99,
+                "99.%d%%" % (random.randint(0, 9) if broken else 9), "{:,}".format(self.cost),
+                "SEV-1: " + self.incident["msg"] if broken else ("all systems vibing" if not self.incident
+                                                                  else "recovering"))
+            put(1, rows - 1, wtrunc(status, cols - 2), (255, 255, 255) if broken else (180, 255, 200),
+                (150, 20, 20) if broken else (20, 50, 35))
+        if self.phase == "scrap":
+            msg = "  " + self.scrap_msg + "  "
+            # wipe effect: eraser sweeping left to right
+            wx = int(cols * self.t / 22)
+            for y in range(1, rows - 1):
+                for x in range(0, min(cols, wx)):
+                    ch[y][x] = " "
+                    bgs[y][x] = bg
+            bx = (cols - len(msg)) // 2
+            put(bx, rows // 2, msg, (40, 30, 0), (250, 220, 90))
+
+        return [cells_line(ch[y], fg[y], bgs[y]) for y in range(rows)]
+
+
 REELS = {"rogue": (Rogue, 15), "slack": (Slack, 12), "life": (Life, 15), "sand": (Sand, 20),
          "hack": (Hack, 20), "snake": (Snake, 15), "contrib": (Contrib, 15), "ticker": (Ticker, 10),
          "boom": (Boom, 20), "hyper": (Hyper, 20), "walkaway": (Walkaway, 15), "runner": (Runner, 15),
-         "press": (Press, 20), "bounce": (Bounce, 20), "finale": (Finale, 15)}
+         "press": (Press, 20), "bounce": (Bounce, 20), "finale": (Finale, 15), "arch": (Arch, 15)}
 
 
 def main():
