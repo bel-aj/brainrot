@@ -50,6 +50,10 @@ Built in (`brainrot-reels <name>`, also runnable on their own):
 | `bounce` | A bouncing logo going for the corner. Confetti when it hits. |
 | `finale` | Classic film endings: a black-and-white foggy runway farewell and a technicolor sunset, each ending on THE END. |
 | `arch` | Fake system design diagrams that draw themselves, then run live traffic. Services catch fire, get fixed, and the whole thing gets scrapped for v2. |
+| `escape` | Balls bounce inside spinning rings, each with a gap. Every escape shatters a ring and adds a ball. |
+| `plinko` | A startup Galton board. Watch the bell curve of outcomes (IPO, PIVOT, ZOMBIE...) build up. |
+| `sort` | Sorting algorithms visualized, each with a job at the company (bogo sort is roadmap planning). |
+| `spin` | Chunky extruded 3D text spinning like a 90s screensaver: SHIP IT, LGTM, ZERO BUGS. |
 
 
 ## License

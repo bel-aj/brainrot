@@ -17,6 +17,10 @@ usage: brainrot-reels <reel>
   bounce   a bouncing logo going for the corner
   finale   classic film endings: a foggy runway farewell, a technicolor sunset, THE END
   arch     fake system design diagrams, live traffic, incidents, endless redesigns
+  escape   balls bouncing inside spinning rings; every escape adds a ball
+  plinko   a startup Galton board: watch the bell curve of outcomes build
+  sort     sorting algorithms visualized, each with a job at the company
+  spin     chunky 3D text spinning like a 90s screensaver
 
 Press q to quit when run on its own.
 """
@@ -2950,9 +2954,597 @@ class Arch:
         return [cells_line(ch[y], fg[y], bgs[y]) for y in range(rows)]
 
 
+# ===================================================================== ring escape
+
+
+class Escape:
+    """Balls bounce inside spinning rings, each with a gap. Every escape pops the ring and adds a ball."""
+
+    def __init__(self):
+        self.cols, self.rows = 80, 24
+
+    def resize(self, c, r):
+        self.cols, self.rows = c, r
+        self.w, self.h = c, r * 2
+        self.round = 0
+        self.new_round()
+
+    def new_round(self):
+        R = random
+        self.round += 1
+        w, h = self.w, self.h
+        self.cx, self.cy = w / 2, h / 2 + 2
+        rmax = min(w / 2, h / 2) - 3
+        n = max(4, min(14, int((rmax - 5) / 2.6)))
+        self.rings = []
+        base = R.random()
+        spin = R.uniform(0.02, 0.045)
+        for k in range(n):
+            r = 6 + (rmax - 6) * k / max(1, n - 1)
+            self.rings.append({"r": r, "rot": R.uniform(0, 6.283), "spd": spin * (1 if k % 2 else -1) * (1 + k * 0.04),
+                               "gap": max(0.45, 4.2 / r), "col": hsv((base + k / n * 0.8) % 1, 0.75, 1.0)})
+        a = R.uniform(0, 6.283)
+        self.balls = [self.ball(self.cx, self.cy, a)]
+        self.parts = Particles(2500)
+        self.escaped = 0
+        self.done = 0
+        self.flash = 0
+
+    def ball(self, x, y, a=None):
+        a = random.uniform(0, 6.283) if a is None else a
+        return {"x": x, "y": y, "vx": math.cos(a) * 1.4, "vy": math.sin(a) * 1.4,
+                "c": hsv(random.random(), 0.35, 1.0), "trail": deque(maxlen=7)}
+
+    def pop(self, ring):
+        R = random
+        for k in range(int(ring["r"] * 5)):
+            a = R.uniform(0, 6.283)
+            x, y = self.cx + math.cos(a) * ring["r"], self.cy + math.sin(a) * ring["r"]
+            sp = R.uniform(0.3, 1.6)
+            self.parts.add(x, y, math.cos(a) * sp, math.sin(a) * sp - 0.4, R.randint(20, 45), SPARK_K, ring["col"])
+        self.escaped += 1
+        self.flash = 3
+        if len(self.balls) < 24:
+            b = self.balls[-1]
+            self.balls.append(self.ball(b["x"], b["y"]))
+
+    def frame(self):
+        if self.done:
+            self.done -= 1
+            if self.done % 6 == 0:
+                self.parts.burst(random.uniform(0, self.w), random.uniform(0, self.h * 0.6), 40, speed=2.5,
+                                 kind=CONF_K, life=(30, 60))
+            if self.done == 0:
+                self.new_round()
+        for ring in self.rings:
+            ring["rot"] = (ring["rot"] + ring["spd"]) % 6.283
+        if self.rings:
+            ring = self.rings[0]
+            r = ring["r"] - 1.2
+            popped = False
+            for b in self.balls:
+                b["trail"].append((b["x"], b["y"]))
+                b["vy"] += 0.045
+                b["x"] += b["vx"]
+                b["y"] += b["vy"]
+                dx, dy = b["x"] - self.cx, b["y"] - self.cy
+                d = math.hypot(dx, dy)
+                if d >= r:
+                    rel = (math.atan2(dy, dx) - ring["rot"]) % 6.283
+                    if rel < ring["gap"] and not popped:
+                        popped = True
+                        continue
+                    nx, ny = dx / d, dy / d
+                    dot = b["vx"] * nx + b["vy"] * ny
+                    if dot > 0:
+                        b["vx"] -= 2 * dot * nx
+                        b["vy"] -= 2 * dot * ny
+                        # a little chaos so it never settles
+                        a = math.atan2(b["vy"], b["vx"]) + random.uniform(-0.25, 0.25)
+                        sp = min(3.2, max(1.6, math.hypot(b["vx"], b["vy"]) * 1.02))
+                        b["vx"], b["vy"] = math.cos(a) * sp, math.sin(a) * sp
+                    b["x"], b["y"] = self.cx + nx * (r - 0.05), self.cy + ny * (r - 0.05)
+            if popped:
+                self.pop(self.rings.pop(0))
+                if not self.rings:
+                    self.done = 90
+        self.parts.update(w=self.w, h=self.h)
+        return self.render()
+
+    def render(self):
+        w, h = self.w, self.h
+        bg = (8, 6, 18) if not self.flash else (40, 30, 60)
+        self.flash = max(0, self.flash - 1)
+        cv = Canvas(w, h, bg)
+        for ring in self.rings:
+            r, rot, gap, col = ring["r"], ring["rot"], ring["gap"], ring["col"]
+            n = max(24, int(r * 8))
+            for k in range(n):
+                a = 6.283 * k / n
+                if (a - rot) % 6.283 < gap:
+                    continue
+                cv.put(self.cx + math.cos(a) * r, self.cy + math.sin(a) * r, col)
+        for b in self.balls:
+            for i, (tx, ty) in enumerate(b["trail"]):
+                cv.put(tx, ty, scale(b["c"], 0.15 + 0.1 * i))
+            cv.disc(b["x"], b["y"], 1.2, b["c"])
+        self.parts.draw(cv, (SPARK_K, CONF_K))
+        msg = "%d ESCAPED  %d BALLS" % (self.escaped, len(self.balls))
+        cv.text(msg, (w - tw(msg)) // 2, 1, 1, (255, 255, 255))
+        if self.done:
+            sc = 3 if w >= 90 else 2 if w >= 50 else 1
+            t = "FREE!"
+            cv.text(t, (w - tw(t, sc)) // 2, h // 2 - 2 * sc, sc, hsv((self.done / 40) % 1, 0.6, 1.0))
+        return cv.lines()
+
+
+# ===================================================================== plinko
+
+PLINKO_BINS = ["IPO", "UNICORN", "ACQUIRED", "SERIES A", "ACQUI-HIRE", "BRIDGE", "PIVOT", "ZOMBIE", "LAYOFFS",
+               "DOWN ROUND", "SHUT DOWN", "RAISE FLAT"]
+
+
+class Plinko:
+    """A Galton board of startups: watch the bell curve build, bin by bin."""
+
+    def __init__(self):
+        self.cols, self.rows = 80, 24
+
+    def resize(self, c, r):
+        self.cols, self.rows = c, r
+        self.w, self.h = c, (r - 1) * 2
+        self.reset()
+
+    def reset(self):
+        R = random
+        w, h = self.w, self.h
+        self.nrows = 10 if w >= 110 else 8 if w >= 70 else 6
+        nb = self.nrows + 1
+        self.dx = w / (nb + 0.5)
+        self.top = 7
+        self.dy = max(2.0, (h * 0.52 - self.top) / self.nrows)
+        self.binTop = self.top + self.nrows * self.dy + 2
+        good = ["IPO", "UNICORN", "ACQUIRED", "SERIES A"]
+        meh = ["PIVOT", "ZOMBIE", "BRIDGE", "RAISE FLAT", "ACQUI-HIRE", "LAYOFFS", "DOWN ROUND", "SHUT DOWN"]
+        R.shuffle(good)
+        R.shuffle(meh)
+        # rare outcomes on the edges, boring ones in the middle
+        order = []
+        g, m = list(good), list(meh)
+        for k in range(nb):
+            edge = min(k, nb - 1 - k)
+            order.append(g.pop() if edge < 2 and g else m.pop() if m else "PIVOT")
+        self.labels = order
+        self.bins = [[] for _ in range(nb)]
+        self.balls = []
+        self.t = 0
+        self.total = 0
+        self.last = None
+        self.last_t = 0
+        self.cap = int((self.h - self.binTop - 1) / 2) * max(1, int((self.dx - 2) / 2))
+        self.full = 0
+
+    def peg_x(self, row, k):
+        return self.w / 2 + (k - row / 2) * self.dx
+
+    def frame(self):
+        R = random
+        self.t += 1
+        if self.full:
+            self.full -= 1
+            if self.full == 0:
+                self.reset()
+            return self.render()
+        if self.t % 3 == 0:
+            self.balls.append({"row": -1, "k": 0, "f": 0.0, "dir": 0, "c": hsv(R.random(), 0.55, 1.0)})
+        keep = []
+        for b in self.balls:
+            b["f"] += 0.22
+            if b["f"] >= 1:
+                b["f"] = 0.0
+                b["row"] += 1
+                if b["row"] >= self.nrows:
+                    self.bins[b["k"]].append(b["c"])
+                    self.total += 1
+                    self.last, self.last_t = b["k"], 12
+                    if len(self.bins[b["k"]]) >= self.cap:
+                        self.full = 80
+                    continue
+                if b["row"] > 0:
+                    b["k"] += b["dir"]
+                b["dir"] = 1 if R.random() < 0.5 else 0
+            keep.append(b)
+        self.balls = keep
+        return self.render()
+
+    def ball_pos(self, b):
+        row, f = b["row"], b["f"]
+        if row < 0:
+            return self.w / 2, self.top - 4 + f * 3
+        x0, y0 = self.peg_x(row, b["k"]), self.top + row * self.dy - 1.5
+        x1 = self.peg_x(row + 1, b["k"] + b["dir"])
+        y1 = y0 + self.dy
+        hop = math.sin(f * math.pi) * self.dy * 0.6
+        return x0 + (x1 - x0) * f, y0 + (y1 - y0) * f * f - hop * (1 - f)
+
+    def render(self):
+        w, h = self.w, self.h
+        cv = Canvas(w, h, (14, 10, 26))
+        nb = self.nrows + 1
+        for row in range(self.nrows):
+            for k in range(row + 1):
+                cv.put(self.peg_x(row, k), self.top + row * self.dy, (150, 150, 190))
+        # bins
+        x0 = self.w / 2 - nb / 2 * self.dx
+        per = max(1, int((self.dx - 2) / 2))
+        for i in range(nb + 1):
+            x = x0 + i * self.dx
+            cv.rect(x, self.binTop, x + 1, h, (70, 70, 110))
+        for i, pile in enumerate(self.bins):
+            bx = x0 + i * self.dx + 1.5
+            for j, c in enumerate(pile):
+                px = bx + (j % per) * 2
+                py = h - 2 - (j // per) * 2
+                cv.rect(px, py, px + 2, py + 2, c)
+            if self.last == i and self.last_t:
+                cv.rect(x0 + i * self.dx + 1, self.binTop, x0 + (i + 1) * self.dx, self.binTop + 1, (255, 255, 255))
+        if self.last_t:
+            self.last_t -= 1
+        for b in self.balls:
+            x, y = self.ball_pos(b)
+            cv.disc(x, y, 0.8, b["c"])
+        head = "%d STARTUPS DROPPED" % self.total
+        cv.text(head, (w - tw(head)) // 2, 0, 1, (255, 255, 255))
+        if self.full:
+            win = max(range(nb), key=lambda i: len(self.bins[i]))
+            t = "MOST LIKELY: " + self.labels[win]
+            sc = 2 if tw(t, 2) < w - 4 else 1
+            cv.text(t, (w - tw(t, sc)) // 2, int(self.top + self.dy * 2), sc, (255, 220, 90))
+        lines = cv.lines()
+        # bucket labels as real text under the bins
+        cells, fgs = [" "] * self.cols, [None] * self.cols
+        for i, lab in enumerate(self.labels):
+            cx = int(x0 + (i + 0.5) * self.dx)
+            txt = lab if len(lab) <= int(self.dx) - 1 else lab[: max(1, int(self.dx) - 1)]
+            sx = cx - len(txt) // 2
+            hot = self.last == i and self.last_t
+            for j, ch in enumerate(txt):
+                if 0 <= sx + j < self.cols:
+                    cells[sx + j] = ch
+                    fgs[sx + j] = (255, 255, 255) if hot else (170, 170, 210)
+        lines.append(cells_line(cells, fgs))
+        return lines[: self.rows]
+
+
+# ===================================================================== sorting
+
+
+def _bubble(a):
+    n = len(a)
+    for i in range(n):
+        swapped = False
+        for j in range(n - 1 - i):
+            yield ("c", j, j + 1)
+            if a[j] > a[j + 1]:
+                a[j], a[j + 1] = a[j + 1], a[j]
+                swapped = True
+        if not swapped:
+            return
+
+
+def _insertion(a):
+    for i in range(1, len(a)):
+        j = i
+        while j > 0:
+            yield ("c", j - 1, j)
+            if a[j - 1] <= a[j]:
+                break
+            a[j - 1], a[j] = a[j], a[j - 1]
+            j -= 1
+
+
+def _quick(a, lo=0, hi=None):
+    if hi is None:
+        hi = len(a) - 1
+    if lo >= hi:
+        return
+    p = a[(lo + hi) // 2]
+    i, j = lo, hi
+    while i <= j:
+        while a[i] < p:
+            yield ("c", i, (lo + hi) // 2)
+            i += 1
+        while a[j] > p:
+            yield ("c", j, (lo + hi) // 2)
+            j -= 1
+        if i <= j:
+            a[i], a[j] = a[j], a[i]
+            yield ("c", i, j)
+            i += 1
+            j -= 1
+    yield from _quick(a, lo, j)
+    yield from _quick(a, i, hi)
+
+
+def _merge(a, lo=0, hi=None):
+    if hi is None:
+        hi = len(a)
+    if hi - lo < 2:
+        return
+    mid = (lo + hi) // 2
+    yield from _merge(a, lo, mid)
+    yield from _merge(a, mid, hi)
+    left, right = a[lo:mid], a[mid:hi]
+    i = j = 0
+    k = lo
+    while i < len(left) or j < len(right):
+        if j >= len(right) or (i < len(left) and left[i] <= right[j]):
+            a[k] = left[i]
+            i += 1
+        else:
+            a[k] = right[j]
+            j += 1
+        yield ("c", k, min(hi - 1, mid + j))
+        k += 1
+
+
+def _heap(a):
+    n = len(a)
+
+    def sift(start, end):
+        root = start
+        while 2 * root + 1 <= end:
+            child = 2 * root + 1
+            if child + 1 <= end and a[child] < a[child + 1]:
+                child += 1
+            yield ("c", root, child)
+            if a[root] < a[child]:
+                a[root], a[child] = a[child], a[root]
+                root = child
+            else:
+                return
+
+    for s in range((n - 2) // 2, -1, -1):
+        yield from sift(s, n - 1)
+    for end in range(n - 1, 0, -1):
+        a[0], a[end] = a[end], a[0]
+        yield ("c", 0, end)
+        yield from sift(0, end - 1)
+
+
+def _shell(a):
+    gap = len(a) // 2
+    while gap:
+        for i in range(gap, len(a)):
+            j = i
+            while j >= gap:
+                yield ("c", j - gap, j)
+                if a[j - gap] <= a[j]:
+                    break
+                a[j - gap], a[j] = a[j], a[j - gap]
+                j -= gap
+        gap //= 2
+
+
+def _bogo(a):
+    for _ in range(140):
+        random.shuffle(a)
+        yield ("c", random.randrange(len(a)), random.randrange(len(a)))
+    yield ("gaveup", 0, 0)
+
+
+SORTS = [(_bubble, "BUBBLE SORT", "how we triage bugs"), (_insertion, "INSERTION SORT", "onboarding, one hire at a time"),
+         (_quick, "QUICKSORT", "the 10x engineer"), (_merge, "MERGE SORT", "the reorg"),
+         (_heap, "HEAP SORT", "performance review season"), (_shell, "SHELL SORT", "the consultants"),
+         (_bogo, "BOGO SORT", "our roadmap planning process")]
+
+
+class Sort:
+    def __init__(self):
+        self.cols, self.rows = 80, 24
+        self.order = []
+
+    def resize(self, c, r):
+        self.cols, self.rows = c, r
+        self.w, self.h = c, (r - 2) * 2
+        self.start()
+
+    def start(self):
+        if not self.order:
+            self.order = list(SORTS)
+            random.shuffle(self.order)
+        fn, self.name, self.joke = self.order.pop()
+        n = self.w
+        slow = fn in (_bubble, _insertion)
+        if slow:
+            n = min(n, 70)
+        self.bw = max(1, self.w // n)
+        n = self.w // self.bw
+        self.a = list(range(1, n + 1))
+        random.shuffle(self.a)
+        self.n = n
+        self.gen = fn(self.a)
+        est = {_bubble: n * n / 2, _insertion: n * n / 4, _bogo: 140}.get(fn, n * math.log2(max(2, n)) * 1.3)
+        self.per = max(1, int(est / (20 * 14)))
+        if fn is _bogo:
+            self.per = 1
+        self.hl = ()
+        self.done = 0
+        self.sweep = -1
+        self.ops = 0
+        self.gaveup = False
+
+    def frame(self):
+        if self.done:
+            self.done -= 1
+            self.sweep = min(self.n, self.sweep + max(2, self.n // 25))
+            if self.done == 0:
+                self.start()
+            return self.render()
+        for _ in range(self.per):
+            try:
+                op = next(self.gen)
+            except StopIteration:
+                self.done, self.sweep, self.hl = 60, 0, ()
+                break
+            if op[0] == "gaveup":
+                self.gaveup = True
+                continue
+            self.hl = op[1:]
+            self.ops += 1
+        return self.render()
+
+    def render(self):
+        w, h = self.w, self.h
+        cv = Canvas(w, h, (10, 10, 16))
+        n, bw = self.n, self.bw
+        for i, v in enumerate(self.a):
+            bh = v / n * (h - 2)
+            if self.done and i < self.sweep:
+                col = (120, 255, 150) if not self.gaveup else (255, 90, 90)
+            elif i in self.hl:
+                col = (255, 255, 255)
+            else:
+                col = hsv(v / n * 0.8, 0.65, 1.0)
+            cv.rect(i * bw, h - bh, i * bw + bw, h, col)
+        lines = cv.lines()
+        t1 = " %s  " % self.name
+        t2 = "(%s)" % self.joke
+        t3 = "  %s comparisons " % "{:,}".format(self.ops)
+        if self.done:
+            t3 = "  GAVE UP " if self.gaveup else "  SORTED ✓ "
+        head = RESET + "\x1b[1m" + FG((255, 255, 255)) + t1 + RESET + FG((170, 170, 200)) + t2
+        tail = FG((120, 255, 150) if self.done and not self.gaveup else (255, 200, 90)) + t3
+        pad = max(1, self.cols - wlen(t1 + t2 + t3))
+        return [wtrunc(t1 + t2, self.cols) if wlen(t1 + t2 + t3) > self.cols else head + " " * pad + tail,
+                ""] + lines
+
+
+# ===================================================================== spinning 3D text
+
+SPIN_WORDS = ["SHIP IT", "LGTM", "10X", "PIVOT", "WAGMI", "SYNERGY", "MVP", "SCALE", "DEPLOY", "ZERO BUGS",
+              "IT WORKS", "SERIES A", "NO MEETINGS", "VIBES"]
+
+
+class Spin:
+    """Late-90s screensaver energy: chunky extruded 3D text, spinning, with lighting."""
+
+    DEPTH = 1.3
+
+    def __init__(self):
+        self.cols, self.rows = 80, 24
+        self.words = []
+
+    def resize(self, c, r):
+        self.cols, self.rows = c, r
+        self.w, self.h = c, r * 2
+        self.stars = [(random.uniform(0, c), random.uniform(0, r * 2), random.random()) for _ in range(c * r // 20)]
+        self.new_word()
+
+    def new_word(self):
+        if not self.words:
+            self.words = list(SPIN_WORDS)
+            random.shuffle(self.words)
+        word = self.words.pop()
+        parts = word.split(" ")
+        lines = [parts[0], " ".join(parts[1:])] if len(word) > 8 and len(parts) > 1 else [word]
+        gw = max(len(l) for l in lines) * 4 - 1
+        gh = len(lines) * 6 - 1
+        on = set()
+        for li, line in enumerate(lines):
+            ox = (gw - (len(line) * 4 - 1)) // 2
+            for k, ch in enumerate(line):
+                g = FONT.get(ch, FONT["?"])
+                for bit in range(15):
+                    if g[bit] == "1":
+                        on.add((ox + k * 4 + bit % 3, li * 6 + bit // 3))
+        d = self.DEPTH / 2
+        faces = []  # (corners, normal)
+        for (x, y) in on:
+            x0, y0 = x - gw / 2, y - gh / 2
+            x1, y1 = x0 + 1, y0 + 1
+            faces.append((((x0, y0, -d), (x1, y0, -d), (x1, y1, -d), (x0, y1, -d)), (0, 0, -1)))
+            faces.append((((x0, y0, d), (x1, y0, d), (x1, y1, d), (x0, y1, d)), (0, 0, 1)))
+            if (x - 1, y) not in on:
+                faces.append((((x0, y0, -d), (x0, y0, d), (x0, y1, d), (x0, y1, -d)), (-1, 0, 0)))
+            if (x + 1, y) not in on:
+                faces.append((((x1, y0, -d), (x1, y0, d), (x1, y1, d), (x1, y1, -d)), (1, 0, 0)))
+            if (x, y - 1) not in on:
+                faces.append((((x0, y0, -d), (x1, y0, -d), (x1, y0, d), (x0, y0, d)), (0, -1, 0)))
+            if (x, y + 1) not in on:
+                faces.append((((x0, y1, -d), (x1, y1, -d), (x1, y1, d), (x0, y1, d)), (0, 1, 0)))
+        self.faces = faces
+        self.gw, self.gh = gw, gh
+        self.unit = min((self.w * 0.82) / gw, (self.h * 0.72) / gh)
+        self.ang = -1.5
+        self.hue = random.random()
+        self.t = 0
+
+    def frame(self):
+        self.t += 1
+        # linger while facing the viewer, whip through edge-on, swap the word while it's invisible
+        self.ang += 0.006 + 0.09 * abs(math.sin(self.ang)) ** 2
+        if self.ang > 1.5:
+            self.new_word()
+        return self.render()
+
+    def render(self):
+        w, h = self.w, self.h
+        cv = Canvas(w, h, (4, 4, 14))
+        drift = self.t * 0.3
+        for x, y, b in self.stars:
+            cv.put((x - drift * (0.3 + b)) % w, y, scale((200, 200, 255), 0.2 + 0.6 * b))
+        ca, sa = math.cos(self.ang), math.sin(self.ang)
+        tilt = math.sin(self.t * 0.035) * 0.3
+        ct, st = math.cos(tilt), math.sin(tilt)
+        u, cx, cy = self.unit, w / 2, h / 2
+        persp = 0.9 / max(self.gw, self.gh)
+
+        def rot(x, y, z):
+            rx = x * ca + z * sa
+            rz = -x * sa + z * ca
+            return rx, y * ct - rz * st, y * st + rz * ct
+
+        lx, ly, lz = -0.45, -0.55, -0.7  # light from upper left, toward the viewer
+        drawn = []
+        for corners, (nx, ny, nz) in self.faces:
+            rn = rot(nx, ny, nz)
+            if rn[2] >= 0:  # facing away
+                continue
+            pts, zs = [], 0
+            for (x, y, z) in corners:
+                rx, ry, rz = rot(x, y, z)
+                f = 1.0 / (1 + rz * persp)
+                pts.append((cx + rx * u * f, cy + ry * u * f))
+                zs += rz
+            lam = max(0.0, rn[0] * lx + rn[1] * ly + rn[2] * lz)
+            front = nz != 0
+            drawn.append((zs, pts, 0.3 + 0.85 * lam, front, corners[0][0]))
+        drawn.sort(key=lambda d: -d[0])
+        P = cv.p
+        for _, pts, shade, front, gx in drawn:
+            base = hsv((self.hue + (gx / self.gw) * 0.35) % 1, 0.75 if front else 0.85, 1.0)
+            col = scale(base, min(1.0, shade))
+            xs = [p[0] for p in pts]
+            ys = [p[1] for p in pts]
+            y0, y1 = max(0, int(min(ys))), min(h - 1, int(max(ys)) + 1)
+            edges = [(pts[i], pts[(i + 1) % 4]) for i in range(4)]
+            for py in range(y0, y1 + 1):
+                yc = py + 0.5
+                hits = []
+                for (ax, ay), (bx, by) in edges:
+                    if (ay <= yc < by) or (by <= yc < ay):
+                        hits.append(ax + (yc - ay) * (bx - ax) / (by - ay))
+                if len(hits) >= 2:
+                    xa, xb = max(0, int(min(hits) + 0.5)), min(w, int(max(hits) + 0.5))
+                    if xb > xa:
+                        P[py][xa:xb] = [col] * (xb - xa)
+        return cv.lines()
+
 REELS = {"rogue": (Rogue, 15), "slack": (Slack, 12), "life": (Life, 15), "sand": (Sand, 20),
          "hack": (Hack, 20), "contrib": (Contrib, 15), "ticker": (Ticker, 10),
-         "boom": (Boom, 20), "hyper": (Hyper, 20), "walkaway": (Walkaway, 15), "press": (Press, 20), "bounce": (Bounce, 20), "finale": (Finale, 15), "arch": (Arch, 15)}
+         "boom": (Boom, 20), "hyper": (Hyper, 20), "walkaway": (Walkaway, 15), "press": (Press, 20), "bounce": (Bounce, 20), "finale": (Finale, 15), "arch": (Arch, 15),
+         "escape": (Escape, 20), "plinko": (Plinko, 20), "sort": (Sort, 20), "spin": (Spin, 20)}
 
 
 def main():
