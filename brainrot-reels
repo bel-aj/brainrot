@@ -31,6 +31,11 @@ usage: brainrot-reels <reel>
   cut      kinetic sand cutting ASMR
   dominoes a long domino run, then a wave that stands them back up
   bingo    meeting buzzword bingo, stamped live from the all-hands
+  aquarium a tank of little startups; sometimes the acquirer swims through
+  flock    a starling murmuration at sunset, with the occasional hawk
+  pendulum a pendulum wave drifting through patterns and realigning every 60s
+  friday   a live progress bar for the work week, in your local time
+  deps     installing dependencies. all of them. forever
 
 Press q to quit when run on its own.
 """
@@ -5038,12 +5043,532 @@ class Bingo:
         return [cells_line(out[y], fg[y], bg[y]) for y in range(rows)]
 
 
+# ===================================================================== aquarium
+
+FISH = ["t.ccc.",
+        "tcccce",
+        "t.ccc."]
+SHARK = ["..........g.........",
+         ".........gg.........",
+         "t.....gggggggggg....",
+         "tt..ggggggggggggggg.",
+         ".tggggggggggggggwggg",
+         "tt..gggwwwwwwwwwww..",
+         "t.....wwwwwwww......"]
+
+
+def flip(rows):
+    return [r[::-1] for r in rows]
+
+
+class Aquarium:
+    """A tank full of little startups. Every so often the acquirer swims through."""
+
+    def __init__(self):
+        self.cols, self.rows = 80, 24
+        self.eaten = 0
+
+    def resize(self, c, r):
+        R = random
+        self.cols, self.rows = c, r
+        self.w, self.h = w, h = c, r * 2
+        self.sand = h - 4
+        self.fish = [self.new_fish(R.uniform(0, w)) for _ in range(max(4, w * h // 450))]
+        self.weeds = [(R.uniform(0, w), R.randint(h // 5, h // 2), R.uniform(0, 6)) for _ in range(max(3, w // 12))]
+        self.bubbles = []
+        self.shark = None
+        self.next_shark = R.randint(150, 300)
+        self.t = 0
+        self.msg_t = 0
+        self.rocks = [(R.uniform(0, w), R.uniform(2, 5)) for _ in range(w // 15)]
+
+    def new_fish(self, x=None):
+        R = random
+        d = R.choice((-1, 1))
+        if x is None:
+            x = -8 if d > 0 else self.w + 2
+        return {"x": x, "y": R.uniform(6, self.sand - 6), "d": d, "v": R.uniform(0.2, 0.6), "ph": R.uniform(0, 6),
+                "c": hsv(R.random(), 0.7, 1.0), "t": hsv(R.random(), 0.6, 0.9)}
+
+    def frame(self):
+        R = random
+        self.t += 1
+        w, h = self.w, self.h
+        for f in self.fish:
+            f["x"] += f["d"] * f["v"]
+            f["y"] += math.sin(self.t * 0.05 + f["ph"]) * 0.12
+            if self.shark:  # flee
+                dx = f["x"] - self.shark["x"]
+                if abs(dx) < 30 and abs(f["y"] - self.shark["y"]) < 12:
+                    f["y"] += 0.4 if f["y"] > self.shark["y"] else -0.4
+                    f["y"] = min(self.sand - 4, max(3, f["y"]))
+            if f["x"] < -10 or f["x"] > w + 10:
+                if R.random() < 0.5:
+                    f["d"] = -f["d"]
+                else:
+                    f.update(self.new_fish())
+            if R.random() < 0.004:
+                self.bubbles.append([f["x"] + 3, f["y"], R.uniform(0.2, 0.4)])
+        if R.random() < 0.15:
+            self.bubbles.append([R.choice((w * 0.2, w * 0.8)) + R.uniform(-1, 1), self.sand, R.uniform(0.3, 0.6)])
+        for b in self.bubbles:
+            b[1] -= b[2]
+            b[0] += math.sin(b[1] * 0.3) * 0.15
+        self.bubbles = [b for b in self.bubbles if b[1] > 1][-150:]
+        if self.shark:
+            s = self.shark
+            s["x"] += s["d"] * 0.9
+            # go for the nearest fish
+            prey = [f for f in self.fish if (f["x"] - s["x"]) * s["d"] > 0]
+            if prey:
+                p = min(prey, key=lambda f: abs(f["x"] - s["x"]))
+                s["y"] += max(-0.4, min(0.4, (p["y"] - s["y"]) * 0.05))
+            mouth = s["x"] + (18 if s["d"] > 0 else 2) * s["sc"]
+            for f in list(self.fish):
+                if abs(f["x"] + 3 - mouth) < 3 * s["sc"] and abs(f["y"] + 1 - (s["y"] + 4 * s["sc"])) < 3 * s["sc"]:
+                    self.fish.remove(f)
+                    self.eaten += 1
+                    self.msg_t = 30
+                    for _ in range(8):
+                        self.bubbles.append([mouth + R.uniform(-2, 2), f["y"] + R.uniform(-2, 2), R.uniform(0.3, 0.8)])
+            if s["x"] < -50 or s["x"] > w + 50:
+                self.shark = None
+                self.next_shark = R.randint(250, 450)
+        else:
+            self.next_shark -= 1
+            if self.next_shark <= 0:
+                d = R.choice((-1, 1))
+                sc = 2 if h >= 60 else 1
+                self.shark = {"x": -20 * sc if d > 0 else w + 2, "y": R.uniform(5, self.sand - 10 * sc), "d": d, "sc": sc}
+        while len(self.fish) < max(4, w * h // 450) and R.random() < 0.02:
+            self.fish.append(self.new_fish())
+        if self.msg_t:
+            self.msg_t -= 1
+        return self.render()
+
+    def render(self):
+        w, h = self.w, self.h
+        cv = Canvas(w, h)
+        cv.fill_rows([mix((20, 110, 160), (6, 30, 70), y / h) for y in range(h)])
+        # light rays
+        for k in range(4):
+            x0 = (k * w / 4 + self.t * 0.1) % (w + 20) - 10
+            for y in range(0, int(h * 0.7)):
+                xx = x0 + y * 0.4
+                c = cv.p[y][int(xx)] if 0 <= int(xx) < w else None
+                if c:
+                    cv.put(xx, y, mix(c, (120, 200, 230), 0.12))
+                    cv.put(xx + 1, y, mix(c, (120, 200, 230), 0.08))
+        cv.rect(0, self.sand, w, h, (200, 180, 120))
+        for x, r in self.rocks:
+            cv.disc(x, self.sand, r, (110, 100, 100))
+        for x, hh, ph in self.weeds:
+            for k in range(hh):
+                sway = math.sin(self.t * 0.04 + ph + k * 0.15) * (k / hh) * 3
+                cv.put(x + sway, self.sand - k, (40, 160, 90) if k % 3 else (60, 190, 110))
+        for b in self.bubbles:
+            cv.put(b[0], b[1], (180, 230, 255))
+        for f in self.fish:
+            spr = FISH if f["d"] > 0 else flip(FISH)
+            cv.sprite(spr, f["x"], f["y"], 1, {"c": f["c"], "t": f["t"], "e": (20, 20, 20)})
+        if self.shark:
+            s = self.shark
+            spr = SHARK if s["d"] > 0 else flip(SHARK)
+            cv.sprite(spr, s["x"], s["y"], s["sc"], {"g": (100, 110, 130), "w": (210, 215, 225), "t": (90, 100, 120)})
+            label = "THE ACQUIRER"
+            cv.text(label, int(s["x"] + 10 * s["sc"] - tw(label) / 2), int(s["y"]) - 7, 1, (255, 255, 255), (20, 30, 50))
+        head = "STARTUPS ACQUIRED: %d" % self.eaten
+        cv.text(head, 3, 2, 1, (255, 255, 255) if not self.msg_t else (255, 120, 120), (10, 40, 70))
+        return cv.lines()
+
+
+# ===================================================================== murmuration
+
+
+class Flock:
+    """A starling murmuration at sunset. Sometimes a hawk shows up and the whole thing ripples."""
+
+    def __init__(self):
+        self.cols, self.rows = 80, 24
+
+    def resize(self, c, r):
+        R = random
+        self.cols, self.rows = c, r
+        self.w, self.h = w, h = c, r * 2
+        n = int(min(420, w * h * 0.04))
+        cx, cy = w / 2, h * 0.4
+        self.b = [[cx + R.gauss(0, w * 0.08), cy + R.gauss(0, h * 0.08), R.uniform(-1, 1), R.uniform(-0.5, 0.5)]
+                  for _ in range(n)]
+        self.hawk = None
+        self.next_hawk = R.randint(150, 300)
+        self.t = 0
+        self.trees = []
+        x = 0
+        while x < w:
+            tw_ = R.randint(4, 12)
+            self.trees.append((x, tw_, R.randint(3, 9)))
+            x += tw_
+
+    def frame(self):
+        R = random
+        self.t += 1
+        w, h = self.w, self.h
+        cell = 6
+        grid = {}
+        for i, b in enumerate(self.b):
+            grid.setdefault((int(b[0] // cell), int(b[1] // cell)), []).append(i)
+        # a slowly wandering attractor keeps the flock on screen and swirling
+        ax = w / 2 + math.sin(self.t * 0.007) * w * 0.28
+        ay = h * 0.38 + math.sin(self.t * 0.011) * h * 0.15
+        hk = self.hawk
+        for i, b in enumerate(self.b):
+            x, y, vx, vy = b
+            gx, gy = int(x // cell), int(y // cell)
+            cx = cy = avx = avy = sx = sy = 0.0
+            n = 0
+            for dx in (-1, 0, 1):
+                for dy in (-1, 0, 1):
+                    for j in grid.get((gx + dx, gy + dy), ()):
+                        if j == i:
+                            continue
+                        o = self.b[j]
+                        ex, ey = o[0] - x, o[1] - y
+                        d2 = ex * ex + ey * ey
+                        if d2 < 36:
+                            n += 1
+                            cx += o[0]
+                            cy += o[1]
+                            avx += o[2]
+                            avy += o[3]
+                            if d2 < 3:
+                                sx -= ex
+                                sy -= ey
+            if n:
+                vx += (cx / n - x) * 0.004 + (avx / n - vx) * 0.06 + sx * 0.05
+                vy += (cy / n - y) * 0.004 + (avy / n - vy) * 0.06 + sy * 0.05
+            vx += (ax - x) * 0.0012
+            vy += (ay - y) * 0.0018
+            m = 22  # soft walls, then a hard bounce as a backstop
+            if x < m:
+                vx += 0.14 * (m - x) / m
+            elif x > self.w - m:
+                vx -= 0.14 * (x - self.w + m) / m
+            if y < m * 0.6:
+                vy += 0.14 * (m * 0.6 - y) / (m * 0.6)
+            elif y > self.h - 18:
+                vy -= 0.16 * (y - self.h + 18) / 18
+            if x < 1 or x > self.w - 2:
+                vx = abs(vx) if x < 1 else -abs(vx)
+            if y < 1 or y > self.h - 7:
+                vy = abs(vy) if y < 1 else -abs(vy)
+            if hk:
+                ex, ey = x - hk[0], y - hk[1]
+                d2 = ex * ex + ey * ey
+                if d2 < 400:
+                    k = 0.9 / (math.sqrt(d2) + 1)
+                    vx += ex * k
+                    vy += ey * k
+            sp = math.hypot(vx, vy)
+            if sp > 1.6:
+                vx, vy = vx * 1.6 / sp, vy * 1.6 / sp
+            elif sp < 0.6:
+                vx, vy = vx * 0.6 / max(sp, 1e-6), vy * 0.6 / max(sp, 1e-6)
+            b[0], b[1], b[2], b[3] = min(w - 1.0, max(0.0, x + vx)), min(h - 7.0, max(0.0, y + vy)), vx, vy
+        if hk:
+            hk[0] += hk[2]
+            hk[1] += hk[3] + math.sin(self.t * 0.05) * 0.3
+            if hk[0] < -20 or hk[0] > w + 20:
+                self.hawk = None
+                self.next_hawk = R.randint(250, 450)
+        else:
+            self.next_hawk -= 1
+            if self.next_hawk <= 0:
+                d = R.choice((-1, 1))
+                self.hawk = [-10 if d > 0 else w + 10, h * R.uniform(0.2, 0.5), d * 1.8, R.uniform(-0.1, 0.1)]
+        return self.render()
+
+    def render(self):
+        w, h = self.w, self.h
+        cv = Canvas(w, h)
+        stops = [(0, (40, 30, 80)), (0.45, (220, 110, 120)), (0.75, (255, 170, 90)), (1, (255, 210, 120))]
+
+        def sky(f):
+            for k in range(len(stops) - 1):
+                a, b = stops[k], stops[k + 1]
+                if f <= b[0]:
+                    return mix(a[1], b[1], (f - a[0]) / (b[0] - a[0]))
+            return stops[-1][1]
+
+        ground = h - 6
+        cv.fill_rows([sky(y / ground) for y in range(h)])
+        cv.disc(w * 0.7, ground - 2, max(4, h * 0.1), (255, 230, 170))
+        for x, tw_, th in self.trees:
+            cv.rect(x, ground - th, x + tw_, ground, (30, 18, 30))
+            cv.disc(x + tw_ / 2, ground - th, tw_ / 2, (30, 18, 30))
+        cv.rect(0, ground, w, h, (24, 14, 26))
+        P = cv.p
+        for x, y, vx, vy in self.b:
+            xi, yi = int(x), int(y)
+            if 0 <= xi < w and 0 <= yi < h:
+                P[yi][xi] = (25, 15, 30)
+        if self.hawk:
+            x, y, vx, _ = self.hawk
+            flap = (self.t // 4) % 2
+            cv.rect(x - 2, y, x + 3, y + 1, (10, 5, 10))
+            cv.put(x - 3, y - flap, (10, 5, 10))
+            cv.put(x + 3, y - flap, (10, 5, 10))
+        return cv.lines()
+
+
+# ===================================================================== pendulum wave
+
+
+class Pendulums:
+    """A pendulum wave: each one a little slower than the last, so they drift through patterns and realign."""
+
+    CYCLE = 60.0
+
+    def __init__(self):
+        self.cols, self.rows = 80, 24
+
+    def resize(self, c, r):
+        self.cols, self.rows = c, r
+        self.w, self.h = c, r * 2
+        self.n = max(8, min(24, c // 5))
+        self.t0 = time.monotonic()
+        self.trails = [deque(maxlen=6) for _ in range(self.n)]
+
+    def frame(self):
+        return self.render()
+
+    def render(self):
+        w, h, n = self.w, self.h, self.n
+        t = (time.monotonic() - self.t0) % self.CYCLE
+        cv = Canvas(w, h)
+        cv.fill_rows([mix((12, 10, 24), (24, 18, 40), y / h) for y in range(h)])
+        top = 4
+        cv.rect(0, top - 1, w, top, (120, 110, 140))
+        span = h * 0.36
+        K = 30
+        mid_y = top + span + 6
+        bobs = []
+        for i in range(n):
+            x = (i + 0.5) * w / n
+            osc = (K + i) / self.CYCLE
+            a = math.sin(2 * math.pi * osc * t)
+            depth = math.cos(2 * math.pi * osc * t)
+            y = mid_y + a * span * 0.9
+            bobs.append((depth, i, x, y))
+            self.trails[i].append((x, y))
+        for depth, i, x, y in sorted(bobs):
+            col = hsv(i / n * 0.85, 0.65, 1.0)
+            cv.line(x, top, x, y, (70, 65, 90))
+            for k, (tx, ty) in enumerate(self.trails[i]):
+                cv.put(tx, ty, scale(col, 0.12 * (k + 1)))
+            r = max(1.4, w / n * 0.36) * (0.85 + 0.15 * depth)
+            cv.disc(x, y, r, scale(col, 0.7 + 0.3 * (depth + 1) / 2))
+            cv.put(x - r * 0.4, y - r * 0.4, mix(col, (255, 255, 255), 0.6))
+        left = self.CYCLE - t
+        msg = "REALIGNING IN %02dS" % int(left) if left > 1.5 else "ALIGNED"
+        cv.text(msg, (w - tw(msg)) // 2, h - 7, 1, (180, 170, 210), None)
+        return cv.lines()
+
+
+# ===================================================================== week loading
+
+
+class Friday:
+    """A live progress bar for the work week, from Monday 9am to Friday 5pm, in your local time."""
+
+    def __init__(self):
+        self.cols, self.rows = 80, 24
+        self.t = 0
+
+    def resize(self, c, r):
+        self.cols, self.rows = c, r
+
+    def frame(self):
+        self.t += 1
+        return self.render()
+
+    def render(self):
+        import datetime as dt
+        cols, rows = self.cols, self.rows
+        now = dt.datetime.now()
+        monday = (now - dt.timedelta(days=now.weekday())).replace(hour=9, minute=0, second=0, microsecond=0)
+        friday = monday + dt.timedelta(days=4, hours=8)
+        weekend = now.weekday() >= 5 or now >= friday
+        frac = 1.0 if weekend else max(0.0, (now - monday).total_seconds() / (friday - monday).total_seconds())
+        out = [[" "] * cols for _ in range(rows)]
+        fg = [[(220, 220, 230)] * cols for _ in range(rows)]
+        bg = [[(14, 14, 22)] * cols for _ in range(rows)]
+
+        def put(x, y, s, c=(220, 220, 230), b=None):
+            if 0 <= y < rows:
+                for i, ch in enumerate(s):
+                    if 0 <= x + i < cols:
+                        out[y][x + i] = ch
+                        fg[y][x + i] = c
+                        if b:
+                            bg[y][x + i] = b
+
+        def center(y, s, c=(220, 220, 230), b=None):
+            put((cols - len(s)) // 2, y, s, c, b)
+
+        y = max(1, rows // 2 - 9)
+        title = "IT'S THE WEEKEND" if weekend else "WEEK LOADING"
+        big = big_text(title)
+        if len(big[0]) <= cols - 2:
+            for k, line in enumerate(big):
+                center(y + k, line, hsv(((self.t * 0.004) + k * 0.03) % 1, 0.55, 1.0))
+            y += 7
+        else:
+            center(y, title, (255, 220, 120))
+            y += 2
+        pct = "%.4f%%" % (frac * 100)
+        bigp = big_text(pct)
+        if len(bigp[0]) <= cols - 2:
+            for k, line in enumerate(bigp):
+                center(y + k, line, (255, 255, 255))
+            y += 6
+        else:
+            center(y, pct, (255, 255, 255))
+            y += 2
+        bw = max(10, min(80, cols - 8))
+        fill = frac * bw
+        bx = (cols - bw) // 2
+        for i in range(bw):
+            c = hsv(0.33 * (i / bw), 0.75, 1.0)  # red -> green, like a loading bar should
+            if i < int(fill):
+                put(bx + i, y, "█", c)
+            elif i == int(fill):
+                part = " ▏▎▍▌▋▊▉"[int((fill - int(fill)) * 8)]
+                put(bx + i, y, part, c, (40, 40, 55))
+            else:
+                put(bx + i, y, " ", c, (40, 40, 55))
+        y += 2
+        if weekend:
+            center(y, "close the laptop. this reel is not billable.", (170, 170, 200))
+        else:
+            left = friday - now
+            d, s = left.days, left.seconds
+            center(y, "time until the weekend: %dd %02dh %02dm %02ds" % (d, s // 3600, (s // 60) % 60, s % 60),
+                   (255, 220, 120))
+            y += 1
+            day = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday"][now.weekday()]
+            mood = {"Monday": "denial", "Tuesday": "bargaining", "Wednesday": "it's only wednesday",
+                    "Thursday": "basically friday", "Friday": "mentally already gone"}[day]
+            center(y, "today: %s (%s)" % (day, mood), (170, 170, 200))
+            y += 1
+            coffee = max(0, 100 - (now.hour - 8) * 11 - now.minute // 6) if 8 <= now.hour <= 18 else 0
+            center(y, "coffee remaining: %d%%   meetings survived: %d" % (coffee, now.weekday() * 4 + max(0, now.hour - 9) // 2),
+                   (170, 170, 200))
+        return [cells_line(out[y], fg[y], bg[y]) for y in range(rows)]
+
+
+# ===================================================================== dependency install
+
+PKG_PRE = ["is-", "left-", "right-", "tiny-", "micro-", "super-", "fast-", "safe-", "pretty-", "better-", "un", "re",
+           "lodash-but-", "", "", "", "@acme/", "@types/", "node-", "babel-plugin-"]
+PKG_WORD = ["even", "odd", "array", "string", "promise", "color", "date", "pad", "glob", "debounce", "uuid", "yaml",
+            "json", "noop", "true", "false", "number", "object", "thing", "util", "helper", "emoji", "kitten",
+            "rimraf-again", "semicolon", "whitespace", "is-array", "chalk-but-pastel", "left-pad"]
+PKG_SUF = ["", "", "", "-js", "-ts", "-lite", "-ultra", "-2", "-next", "-legacy", "-polyfill", "-fork", "-v2-final"]
+DEP_SIZES = [(1.4e6, "a floppy disk"), (7e8, "a CD"), (4.7e9, "a DVD"), (5e10, "a Blu-ray"),
+             (1e12, "the Library of Congress' vibe"), (1.5e13, "the moon's emotional baggage"),
+             (1e15, "a small country"), (1e18, "the observable universe (rounded)")]
+
+
+class Deps:
+    """Installing dependencies. All of them. Forever."""
+
+    def __init__(self):
+        self.cols, self.rows = 80, 24
+        self.buf = deque(maxlen=200)
+        self.reset()
+
+    def resize(self, c, r):
+        self.cols, self.rows = c, r
+
+    def reset(self):
+        self.n = 0
+        self.size = 0.0
+        self.t = 0
+        self.vuln = 0
+        self.depth = 0
+        self.done = 0
+        self.buf.append(((150, 150, 255), "$ install"))
+        self.buf.append(((150, 150, 170), "resolving dependency tree…"))
+        self.goal = random.randint(1800, 3000)
+
+    def pkg(self):
+        R = random
+        return "%s%s%s@%d.%d.%d" % (R.choice(PKG_PRE), R.choice(PKG_WORD), R.choice(PKG_SUF), R.randint(0, 19),
+                                    R.randint(0, 40), R.randint(0, 99))
+
+    def frame(self):
+        R = random
+        self.t += 1
+        if self.done:
+            self.done -= 1
+            if self.done == 0:
+                self.buf.append((None, ""))
+                self.reset()
+            return self.render()
+        for _ in range(1 + self.t // 120):
+            self.depth = max(0, min(6, self.depth + R.choice((-1, -1, 0, 1, 1) if self.depth < 4 else (-1, -1, -1, 0, 1))))
+            branch = "│  " * self.depth + R.choice(("├─ ", "└─ "))
+            self.n += 1
+            self.size = self.size * 1.006 + R.uniform(2e4, 3e5)
+            k = R.random()
+            if k < 0.03:
+                self.buf.append(((255, 200, 90), "warn deprecated %s: please use %s instead" % (self.pkg(), self.pkg())))
+            elif k < 0.04:
+                self.vuln += R.randint(1, 4)
+                self.buf.append(((255, 110, 110), "found %d vulnerabilities (%d moderate, %d high, 1 existential)" % (
+                    self.vuln, self.vuln // 2, self.vuln - self.vuln // 2 - 1 if self.vuln > 1 else 0)))
+            elif k < 0.05:
+                self.buf.append(((170, 170, 200), "postinstall: downloading a second copy of the browser…"))
+            else:
+                self.buf.append(((120, 210, 150), "%s+ %s" % (branch, self.pkg())))
+        if self.n >= self.goal:
+            self.buf.append(((120, 255, 160), "added %s packages in %dm. %s packages are looking for funding." % (
+                "{:,}".format(self.n), max(1, self.t // 60), "{:,}".format(self.n // 3))))
+            self.buf.append(((255, 110, 110), "run `fix --force` to fix 0 of them."))
+            self.done = 80
+        return self.render()
+
+    def render(self):
+        cols, rows = self.cols, self.rows
+        lines = []
+        for c, s in self.buf:
+            lines.append("" if c is None else RESET + FG(c) + wtrunc(s, cols - 1))
+        body = rows - 3
+        lines = lines[-body:]
+        lines = [""] * (body - len(lines)) + lines
+        size = self.size
+        unit = "B"
+        for u in ("KB", "MB", "GB", "TB", "PB", "EB"):
+            if size >= 1000:
+                size /= 1000
+                unit = u
+        bigger = "nothing yet"
+        for lim, name in DEP_SIZES:
+            if self.size >= lim:
+                bigger = name
+        bar = " node_modules: %s packages · %.1f %s · bigger than %s " % ("{:,}".format(self.n), size, unit, bigger)
+        spin = SPIN[self.t % len(SPIN)] if not self.done else "✔"
+        pad = max(0, cols - wlen(bar) - 2)
+        return lines + ["", RESET + BG((50, 30, 60)) + FG((240, 220, 255)) + " " + spin + wtrunc(bar, cols - 2) + " " * pad, ""]
+
+
 REELS = {"rogue": (Rogue, 15), "slack": (Slack, 12), "life": (Life, 15), "sand": (Sand, 20),
          "hack": (Hack, 20), "contrib": (Contrib, 15), "ticker": (Ticker, 10),
          "boom": (Boom, 20), "hyper": (Hyper, 20), "walkaway": (Walkaway, 15), "press": (Press, 20), "bounce": (Bounce, 20), "finale": (Finale, 15), "arch": (Arch, 15),
          "escape": (Escape, 20), "plinko": (Plinko, 20), "sort": (Sort, 20), "spin": (Spin, 20),
          "race": (Race, 20), "slots": (Slots, 15), "agent": (Agent, 15), "launch": (Launch, 20), "lofi": (Lofi, 15),
-         "galaxy": (Galaxy, 15), "stack": (Stack, 20), "cut": (Cut, 20), "dominoes": (Dominoes, 20), "bingo": (Bingo, 12)}
+         "galaxy": (Galaxy, 15), "stack": (Stack, 20), "cut": (Cut, 20), "dominoes": (Dominoes, 20), "bingo": (Bingo, 12),
+         "aquarium": (Aquarium, 15), "flock": (Flock, 20), "pendulum": (Pendulums, 20), "friday": (Friday, 4), "deps": (Deps, 15)}
 
 
 def main():

@@ -64,6 +64,11 @@ Built in (`brainrot-reels <name>`, also runnable on their own):
 | `cut` | Kinetic sand cutting ASMR: the knife comes down and each slice crumbles into a pile. |
 | `dominoes` | A long domino run snaking down the screen, then a wave that stands them all back up. |
 | `bingo` | Meeting buzzword bingo, stamped live from the all-hands transcript. |
+| `aquarium` | A tank of little startup fish. Every so often THE ACQUIRER swims through and eats a few. |
+| `flock` | A starling murmuration at sunset. A hawk sometimes cuts through and the flock ripples around it. |
+| `pendulum` | A pendulum wave: each one slightly slower than the last, drifting through patterns and realigning every 60 seconds. |
+| `friday` | A live progress bar for the work week, Monday 9am to Friday 5pm, in your local time. |
+| `deps` | Installing dependencies. All of them. Forever. With deprecation warnings and an existential vulnerability. |
 
 
 ## License
