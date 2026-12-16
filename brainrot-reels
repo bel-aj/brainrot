@@ -11,6 +11,13 @@ usage: brainrot-reels <reel>
   snake    snake that plays itself
   contrib  your GitHub contributions, as fire
   ticker   fake startup market + real local weather
+  boom     a night skyline, chain explosions, shockwaves, fireworks
+  hyper    a hyperspace jump: star streaks, tunnel, arrival at a new planet
+  walkaway a silhouette walks away from an explosion in slow motion
+  runner   3-lane endless runner that plays itself, with a story told in big captions
+  press    satisfying hydraulic press crushing things
+  bounce   a bouncing logo going for the corner
+  finale   classic film endings: a foggy runway farewell, a technicolor sunset, THE END
 
 Press q to quit when run on its own.
 """
@@ -1710,10 +1717,1253 @@ class Ticker:
         return lines[:rows]
 
 
+# ===================================================================== pixel toolkit
+
+FONT = {  # 3x5 glyphs, row-major
+    "A": "010101111101101", "B": "110101110101110", "C": "011100100100011", "D": "110101101101110",
+    "E": "111100110100111", "F": "111100110100100", "G": "011100101101011", "H": "101101111101101",
+    "I": "111010010010111", "J": "001001001101010", "K": "101101110101101", "L": "100100100100111",
+    "M": "101111111101101", "N": "110101101101101", "O": "010101101101010", "P": "110101110100100",
+    "Q": "010101101110011", "R": "110101110101101", "S": "011100010001110", "T": "111010010010010",
+    "U": "101101101101111", "V": "101101101101010", "W": "101101111111101", "X": "101101010101101",
+    "Y": "101101010010010", "Z": "111001010100111", "0": "111101101101111", "1": "010110010010111",
+    "2": "110001010100111", "3": "110001010001110", "4": "101101111001001", "5": "111100110001110",
+    "6": "011100110101010", "7": "111001010010010", "8": "010101010101010", "9": "010101011001110",
+    "?": "110001010000010", "!": "010010010000010", "'": "010010000000000", ",": "000000000010100",
+    ".": "000000000000010", "-": "000000111000000", ":": "000010000010000", " ": "000000000000000",
+    "$": "011110010011110", "%": "101001010100101", "#": "101111101111101", "/": "001001010100100",
+    "&": "010101010101011", "*": "101010111010101", "[": "110100100100110", "]": "011001001001011",
+    "(": "010100100100010", ")": "010001001001010", "+": "000010111010000", "=": "000111000111000",
+    '"': "101101000000000", "@": "010101111100011", "<": "001010100010001", ">": "100010001010100",
+}
+
+
+def tw(s, sc=1):
+    return max(0, len(s) * 4 * sc - sc)
+
+
+class Canvas:
+    def __init__(self, w, h, bg=None):
+        self.w, self.h = w, h
+        self.p = [[bg] * w for _ in range(h)]
+
+    def fill_rows(self, colors):
+        w = self.w
+        self.p = [[c] * w for c in colors]
+
+    def put(self, x, y, c):
+        x, y = int(x), int(y)
+        if 0 <= x < self.w and 0 <= y < self.h:
+            self.p[y][x] = c
+
+    def rect(self, x0, y0, x1, y1, c):
+        x0, x1 = max(0, int(x0)), min(self.w, int(x1))
+        if x1 <= x0:
+            return
+        seg = [c] * (x1 - x0)
+        for y in range(max(0, int(y0)), min(self.h, int(y1))):
+            self.p[y][x0:x1] = seg
+
+    def disc(self, cx, cy, r, c):
+        for y in range(int(cy - r), int(cy + r) + 1):
+            dy = y - cy
+            if dy * dy <= r * r:
+                dx = math.sqrt(r * r - dy * dy)
+                self.rect(cx - dx, y, cx + dx + 1, y + 1, c)
+
+    def ring(self, cx, cy, r, c, squash=1.0):
+        n = max(16, int(r * 7))
+        for k in range(n):
+            a = 2 * math.pi * k / n
+            self.put(cx + math.cos(a) * r, cy + math.sin(a) * r * squash, c)
+
+    def line(self, x0, y0, x1, y1, c):
+        n = int(max(abs(x1 - x0), abs(y1 - y0))) + 1
+        for k in range(n + 1):
+            t = k / n
+            self.put(x0 + (x1 - x0) * t, y0 + (y1 - y0) * t, c)
+
+    def sprite(self, rows, x, y, sc, colors):
+        for j, row in enumerate(rows):
+            for i, ch in enumerate(row):
+                c = colors.get(ch)
+                if c is not None:
+                    self.rect(x + i * sc, y + j * sc, x + (i + 1) * sc, y + (j + 1) * sc, c)
+
+    def _glyphs(self, s, x, y, sc, c):
+        for k, ch in enumerate(s):
+            g = FONT.get(ch, FONT["?"])
+            gx = x + k * 4 * sc
+            for b in range(15):
+                if g[b] == "1":
+                    px, py = gx + (b % 3) * sc, y + (b // 3) * sc
+                    self.rect(px, py, px + sc, py + sc, c)
+
+    def text(self, s, x, y, sc=1, color=(255, 255, 255), outline=(0, 0, 0)):
+        s = s.upper()
+        if outline is not None:
+            for ox, oy in ((-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (1, 1), (-1, 1), (1, -1)):
+                self._glyphs(s, x + ox, y + oy, sc, outline)
+        self._glyphs(s, x, y, sc, color)
+
+    def lines(self, shake=(0, 0)):
+        p, (dx, dy) = self.p, shake
+        if dy:
+            p = p[dy:] + p[:dy]
+        if dx:
+            p = [r[dx:] + r[:dx] for r in p]
+        if len(p) % 2:
+            p = p + [[None] * self.w]
+        return half_lines(p, self.w)
+
+
+FIRE_K, SPARK_K, SMOKE_K, DEBRIS_K, ROCKET_K, CONF_K = range(6)
+
+
+class Particles:
+    def __init__(self, cap=3500):
+        self.p = []
+        self.cap = cap
+
+    def add(self, x, y, vx, vy, life, kind, col=None):
+        self.p.append([x, y, vx, vy, life, life, kind, col])
+
+    def explode(self, x, y, power):
+        R, s = random, math.sqrt(power)
+        for _ in range(int(70 * power)):
+            a, sp = R.uniform(0, 2 * math.pi), R.uniform(0.15, 1.5) * s
+            self.add(x, y, math.cos(a) * sp, math.sin(a) * sp * 0.7 - 0.35 * s, R.randint(12, 28) + int(5 * power), FIRE_K)
+        for _ in range(int(22 * power)):
+            a, sp = R.uniform(0, 2 * math.pi), R.uniform(1, 3) * s
+            self.add(x, y, math.cos(a) * sp, math.sin(a) * sp - 1, R.randint(15, 40), SPARK_K,
+                     (255, R.randint(170, 255), R.randint(60, 160)))
+        for _ in range(int(28 * power)):
+            self.add(x + R.uniform(-3, 3) * s, y + R.uniform(-3, 3) * s, R.uniform(-0.35, 0.35) * s,
+                     R.uniform(-0.6, -0.1) * s, R.randint(40, 90) + int(10 * power), SMOKE_K)
+        if power >= 2:
+            for _ in range(int(12 * power)):
+                a, sp = R.uniform(math.pi * 1.05, math.pi * 1.95), R.uniform(1, 2.8) * s
+                self.add(x, y, math.cos(a) * sp, math.sin(a) * sp, R.randint(60, 120), DEBRIS_K,
+                         R.choice(((95, 75, 60), (75, 75, 82), (120, 95, 70), (60, 55, 55))))
+
+    def burst(self, x, y, n, hue=None, speed=2.0, kind=SPARK_K, life=(20, 45), colors=None):
+        R = random
+        for _ in range(n):
+            a, sp = R.uniform(0, 2 * math.pi), R.uniform(0.3, 1) * speed
+            if colors:
+                col = R.choice(colors)
+            else:
+                col = hsv((hue if hue is not None else R.random()) + R.uniform(-0.04, 0.04), 0.7, 1.0)
+            self.add(x, y, math.cos(a) * sp, math.sin(a) * sp, R.randint(*life), kind, col)
+
+    def rocket(self, x, y, vy):
+        self.add(x, y, random.uniform(-0.2, 0.2), vy, 200, ROCKET_K, hsv(random.random(), 0.6, 1))
+
+    def update(self, ground=None, w=10 ** 6, h=10 ** 6):
+        R, keep, new = random, [], []
+        for p in self.p:
+            x, y, vx, vy, life, mx, k, c = p
+            if k == FIRE_K:
+                vx *= 0.9
+                vy = vy * 0.9 - 0.03
+            elif k == SPARK_K:
+                vy += 0.05
+                vx *= 0.985
+            elif k == CONF_K:
+                vy = min(vy + 0.03, 0.6)
+                vx = vx * 0.97 + R.uniform(-0.06, 0.06)
+            elif k == SMOKE_K:
+                vx *= 0.96
+                vy = vy * 0.96 - 0.012
+            elif k == DEBRIS_K:
+                vy += 0.09
+                if ground is not None and y + vy >= ground:
+                    vy *= -0.35
+                    vx *= 0.6
+                    y = ground - 0.01
+            elif k == ROCKET_K:
+                vy += 0.025
+                if R.random() < 0.7:
+                    new.append([x, y + 1, R.uniform(-0.1, 0.1), 0.2, 10, 10, SPARK_K, (255, 200, 140)])
+                if vy > -0.25:
+                    hue = R.random()
+                    for _ in range(90):
+                        a, sp = R.uniform(0, 2 * math.pi), R.uniform(0.4, 1) * 1.8
+                        new.append([x, y, math.cos(a) * sp, math.sin(a) * sp, R.randint(25, 50), 0, SPARK_K,
+                                    hsv(hue + R.uniform(-0.05, 0.05), 0.65, 1)])
+                    continue
+            x += vx
+            y += vy
+            life -= 1
+            if life > 0 and -30 < x < w + 30 and -60 < y < h + 5:
+                p[0], p[1], p[2], p[3], p[4] = x, y, vx, vy, life
+                keep.append(p)
+        for q in new:
+            q[5] = q[4]
+        self.p = (keep + new)[-self.cap:]
+
+    def draw(self, cv, kinds):
+        for p in self.p:
+            k = p[6]
+            if k not in kinds:
+                continue
+            f = p[4] / p[5]
+            if k == FIRE_K:
+                c = FIRE_PAL[min(36, int(f * 40))]
+                cv.put(p[0], p[1], c)
+                if f > 0.55:
+                    cv.put(p[0] + 1, p[1], c)
+                    cv.put(p[0], p[1] + 1, c)
+                continue
+            if k == SMOKE_K:
+                v = int(22 + 40 * f)
+                c = (v, v, v + 6)
+                cv.put(p[0], p[1], c)
+                cv.put(p[0] + 1, p[1], c)
+                continue
+            if k == ROCKET_K:
+                c = (255, 235, 190)
+            elif k == DEBRIS_K:
+                c = p[7]
+            else:
+                c = scale(p[7], 0.25 + 0.75 * f)
+            cv.put(p[0], p[1], c)
+
+
+def make_skyline(w, h, ground, R=random):
+    """Buildings as (x, width, height, windows)."""
+    out, x = [], -2
+    while x < w:
+        bw, bh = R.randint(5, 16), R.randint(h // 9, h // 3)
+        wins = [(x + i, ground - j) for i in range(1, bw - 1, 2) for j in range(3, bh - 1, 3)
+                if R.random() < 0.35]
+        out.append((x, bw, bh, wins))
+        x += bw + R.randint(0, 3)
+    return out
+
+
+def draw_skyline(cv, buildings, ground, body=(12, 12, 20), win=(255, 210, 120), rim=None):
+    for x, bw, bh, wins in buildings:
+        cv.rect(x, ground - bh, x + bw, ground, body)
+        if rim:
+            cv.rect(x, ground - bh, x + bw, ground - bh + 1, rim)
+        for wx, wy in wins:
+            cv.put(wx, wy, win)
+
+
+# ===================================================================== boom
+
+
+class Boom:
+    def __init__(self):
+        self.cols, self.rows = 80, 24
+        self.t = 0
+
+    def resize(self, c, r):
+        self.cols, self.rows = c, r
+        self.w, self.h = c, r * 2
+        self.ground = self.h - max(3, self.h // 12)
+        self.parts = Particles()
+        self.rings = []
+        self.queue = []
+        self.flash = self.shake = 0
+        self.sky = [mix((6, 6, 20), (45, 22, 55), y / self.h) for y in range(self.h)]
+        self.stars = [(random.randrange(self.w), random.randrange(int(self.h * 0.6)), random.random())
+                      for _ in range(self.w * self.h // 140)]
+        self.city = make_skyline(self.w, self.h, self.ground)
+        self.next_big = 30
+        self.big_count = 0
+
+    def big(self, x, y, power):
+        self.parts.explode(x, y, power)
+        self.rings.append([x, y, 1.0, 5 * power + 10])
+        if power >= 4:
+            self.rings.append([x, y, 0.0, 8 * power + 10])
+            self.flash = 7
+            self.shake = 14
+        self.big_count += 1
+
+    def frame(self):
+        self.t += 1
+        R, w, h, g = random, self.w, self.h, self.ground
+        if self.t >= self.next_big:
+            x = R.uniform(w * 0.1, w * 0.9)
+            self.big(x, g - R.uniform(0, h * 0.1), R.uniform(4, 6.5))
+            for k in range(R.randint(1, 4)):  # chain reaction
+                self.queue.append((self.t + R.randint(6, 30) * (k + 1),
+                                   x + R.uniform(-w * 0.25, w * 0.25), g - R.uniform(0, h * 0.15), R.uniform(1.5, 3.5)))
+            self.next_big = self.t + R.randint(80, 170)
+        for item in [q for q in self.queue if q[0] <= self.t]:
+            self.queue.remove(item)
+            self.big(item[1], item[2], item[3])
+        if R.random() < 0.025:
+            self.parts.explode(R.uniform(0, w), g - R.uniform(0, h * 0.05), R.uniform(0.6, 1.4))
+        if R.random() < 0.035:
+            self.parts.rocket(R.uniform(w * 0.05, w * 0.95), g - 2, -R.uniform(1.4, 2.4) * math.sqrt(h / 60))
+        self.parts.update(g, w, h)
+        for r in self.rings:
+            r[2] += 1.6
+        self.rings = [r for r in self.rings if r[2] < r[3]]
+        cv = Canvas(w, h)
+        if self.flash:
+            f = self.flash / 7
+            cv.fill_rows([mix(c, (255, 225, 190), f) for c in self.sky])
+            self.flash -= 1
+        else:
+            cv.fill_rows(self.sky)
+            for x, y, b in self.stars:
+                if (self.t + int(b * 50)) % 50:
+                    cv.put(x, y, scale((220, 220, 255), 0.3 + 0.5 * b))
+        self.parts.draw(cv, (SMOKE_K,))
+        self.parts.draw(cv, (FIRE_K, SPARK_K, ROCKET_K))
+        for x, y, r, mr in self.rings:
+            f = 1 - r / mr
+            cv.ring(x, y, r, mix((255, 120, 40), (255, 255, 240), f), squash=0.55)
+        glow = None
+        if self.flash:
+            glow = (90, 50, 30)
+        draw_skyline(cv, self.city, g, rim=glow)
+        cv.rect(0, g, w, h, (16, 14, 18))
+        self.parts.draw(cv, (DEBRIS_K,))
+        sh = (0, 0)
+        if self.shake:
+            self.shake -= 1
+            sh = (R.randint(-2, 2), R.randint(-1, 1))
+        return cv.lines(sh)
+
+
+# ===================================================================== hyperspace
+
+PLANET_A = ["KEPLER", "NOVA", "VEX", "ORRA", "TALOS", "MIRA", "ZENO", "HALCYON", "ASTRA", "DUNE-ISH"]
+
+
+class Hyper:
+    PHASES = [("cruise", 80), ("spool", 50), ("jump", 26), ("tunnel", 70), ("flash", 8), ("arrive", 110)]
+
+    def __init__(self):
+        self.cols, self.rows = 80, 24
+        self.t = 0
+
+    def resize(self, c, r):
+        self.cols, self.rows = c, r
+        self.w, self.h = c, r * 2
+        self.stars = [self.star() for _ in range(260)]
+        self.phase, self.pt = 0, 0
+        self.new_planet()
+
+    def star(self, z=None):
+        R = random
+        return [R.uniform(-2.5, 2.5), R.uniform(-1.3, 1.3), z if z is not None else R.uniform(0.05, 1.0)]
+
+    def new_planet(self):
+        R = random
+        self.planet = dict(hue=R.random(), name="%s-%d" % (R.choice(PLANET_A), R.randint(2, 999)),
+                           x=R.uniform(0.2, 0.8), y=R.uniform(0.55, 0.9), r=R.uniform(0.25, 0.45), rings=R.random() < 0.4)
+
+    def frame(self):
+        self.t += 1
+        self.pt += 1
+        name, dur = self.PHASES[self.phase]
+        if self.pt >= dur:
+            self.phase = (self.phase + 1) % len(self.PHASES)
+            self.pt = 0
+            name, dur = self.PHASES[self.phase]
+            if name == "arrive":
+                self.new_planet()
+        w, h = self.w, self.h
+        cx, cy, f = w / 2, h / 2, h * 0.5
+        k = self.pt / dur
+        speed = {"cruise": 0.004, "spool": 0.004 + 0.04 * k * k, "jump": 0.09, "tunnel": 0.0,
+                 "flash": 0.0, "arrive": 0.004}[name]
+        streak = {"spool": 2 + 10 * k, "jump": 14}.get(name, 1)
+        cv = Canvas(w, h)
+        if name == "flash":
+            v = int(255 * (1 - k))
+            cv.fill_rows([(v, v, min(255, v + 20))] * h)
+        elif name == "tunnel":
+            cv.fill_rows([(4, 4, 12)] * h)
+            maxr = math.hypot(cx, cy)
+            for i in range(14):
+                r = ((self.pt * 2.2 + i * maxr / 14) % maxr)
+                col = hsv((i * 0.07 + self.t * 0.01) % 1, 0.6, 0.25 + 0.75 * r / maxr)
+                cv.ring(cx, cy, r, col, squash=0.6)
+            for _ in range(40):
+                a = random.uniform(0, 2 * math.pi)
+                r0 = random.uniform(5, maxr)
+                cv.line(cx + math.cos(a) * r0, cy + math.sin(a) * r0 * 0.6,
+                        cx + math.cos(a) * r0 * 1.25, cy + math.sin(a) * r0 * 0.75, (200, 220, 255))
+            cv.disc(cx, cy, 3 + math.sin(self.t * 0.3), (230, 240, 255))
+        else:
+            cv.fill_rows([mix((2, 2, 8), (10, 6, 24), y / h) for y in range(h)])
+            if name == "arrive":
+                p = self.planet
+                pr = p["r"] * h * (1 + k * 0.25)
+                px, py = p["x"] * w, p["y"] * h + (1 - k) * h * 0.3
+                for y in range(int(py - pr), int(py + pr) + 1):
+                    if not 0 <= y < h:
+                        continue
+                    dy = (y - py) / pr
+                    if abs(dy) > 1:
+                        continue
+                    half = math.sqrt(1 - dy * dy) * pr
+                    band = 0.5 + 0.5 * math.sin(dy * 9 + p["hue"] * 20)
+                    base = hsv((p["hue"] + band * 0.06) % 1, 0.55, 0.9)
+                    row = cv.p[y]
+                    for x in range(max(0, int(px - half)), min(w, int(px + half) + 1)):
+                        dx = (x - px) / pr
+                        light = max(0.08, (-dx * 0.6 - dy * 0.5 + math.sqrt(max(0, 1 - dx * dx - dy * dy)) * 0.6))
+                        row[x] = scale(base, min(1.0, light))
+                cv.ring(px, py, pr + 1, hsv(p["hue"], 0.3, 0.6))
+                if p["rings"]:
+                    for rr in (1.5, 1.7, 1.85):
+                        cv.ring(px, py, pr * rr, hsv(p["hue"] + 0.1, 0.4, 0.55), squash=0.22)
+            for s in self.stars:
+                s[2] -= speed
+                if s[2] <= 0.02:
+                    s[:] = self.star(1.0)
+                x, y, z = s
+                sx, sy = cx + x / z * f, cy + y / z * f
+                if not (0 <= sx < w and 0 <= sy < h):
+                    s[:] = self.star(1.0)
+                    continue
+                b = min(1.0, 0.25 + (1 - z))
+                col = scale((210, 225, 255), b) if name != "jump" else mix((120, 170, 255), (255, 255, 255), b)
+                if streak > 1.5:
+                    z2 = min(1.0, z + speed * streak)
+                    cv.line(cx + x / z2 * f, cy + y / z2 * f, sx, sy, col)
+                else:
+                    cv.put(sx, sy, col)
+        labels = {"cruise": "NAV: CRUISING", "spool": "NAV: SPOOLING HYPERDRIVE %d%%" % (k * 100),
+                  "jump": "NAV: JUMP", "tunnel": "NAV: IN TRANSIT", "flash": "",
+                  "arrive": "NAV: ARRIVED AT %s" % self.planet["name"]}
+        if labels[name]:
+            cv.text(labels[name], 2, 2, 1, (150, 200, 255), (0, 0, 0))
+        return cv.lines()
+
+
+# ===================================================================== walk away from explosion
+
+HERO_A = ["...####...", "..######..", "..#gggg#..", "..######..", "...####...", "....##....", ".########.",
+          "##########", "##.####.##", "##.####.##", "##.####.##", "#..####..#", "...####...", "...####...",
+          "..##..##..", "..##..##..", ".##....##.", ".##....##.", "##......##", "##......##"]
+HERO_B = ["...####...", "..######..", "..#gggg#..", "..######..", "...####...", "....##....", ".########.",
+          "##########", "##.####.##", "##.####.##", ".#.####.#.", "...####...", "...####...", "...####...",
+          "...####...", "...##.##..", "...##.##..", "...##.##..", "...##.##..", "..###.###."]
+SUBS = [(0, "[ominous synth music]"), (55, "*puts on sunglasses*"), (105, "[ M A S S I V E   E X P L O S I O N ]"),
+        (150, "*does not look back*"), (205, "[explosion intensifies]"), (255, "*keeps walking*"),
+        (300, "")]
+
+
+class Walkaway:
+    LEN = 330
+
+    def __init__(self):
+        self.cols, self.rows = 80, 24
+        self.t = 0
+
+    def resize(self, c, r):
+        self.cols, self.rows = c, r
+        self.w, self.h = c, max(8, (r - 2) * 2)
+        self.ground = int(self.h * 0.84)
+        self.sky = [mix((255, 140, 70), (60, 20, 70), min(1, (self.ground - y) / self.ground * 1.3))
+                    for y in range(self.h)]
+        self.city = make_skyline(self.w, self.h, self.ground)
+        self.reset()
+
+    def reset(self):
+        self.t = 0
+        self.parts = Particles()
+        self.rings = []
+        self.flash = self.shake = 0
+
+    def frame(self):
+        self.t += 1
+        if self.t > self.LEN:
+            self.reset()
+        R, w, h, g, t = random, self.w, self.h, self.ground, self.t
+        if t == 105:
+            for k in range(3):
+                self.parts.explode(w * 0.5 + (k - 1) * w * 0.12, g - 2, 6)
+            self.rings += [[w * 0.5, g - 4, 0.0, w * 0.6], [w * 0.5, g - 4, 0.0, w * 0.4]]
+            self.flash, self.shake = 9, 18
+        if 110 < t < 300 and R.random() < 0.12:
+            self.parts.explode(w * 0.5 + R.uniform(-w * 0.3, w * 0.3), g - R.uniform(0, 6), R.uniform(1.5, 4))
+            if R.random() < 0.25:
+                self.shake = 6
+        self.parts.update(g, w, h)
+        for r in self.rings:
+            r[2] += 2.2
+        self.rings = [r for r in self.rings if r[2] < r[3]]
+        cv = Canvas(w, h)
+        if self.flash:
+            cv.fill_rows([mix(c, (255, 240, 210), self.flash / 9) for c in self.sky])
+            self.flash -= 1
+        else:
+            cv.fill_rows(self.sky)
+        draw_skyline(cv, self.city, g, body=(30, 14, 30), win=(255, 170, 90))
+        self.parts.draw(cv, (SMOKE_K,))
+        self.parts.draw(cv, (FIRE_K, SPARK_K))
+        for x, y, r, mr in self.rings:
+            cv.ring(x, y, r, mix((255, 120, 40), (255, 255, 230), 1 - r / mr), squash=0.35)
+        cv.rect(0, g, w, h, (22, 12, 18))
+        self.parts.draw(cv, (DEBRIS_K,))
+        # the hero: slow motion, never looks back
+        sc = max(1, (h // 2) // 20)
+        hx = w * 0.12 + (w * 0.62) * t / self.LEN
+        frame = HERO_A if (t // 9) % 2 else HERO_B
+        glint = (255, 255, 255) if 105 <= t < 125 and t % 4 < 2 else (40, 40, 60)
+        cv.sprite(frame, hx, g - 20 * sc, sc, {"#": (5, 3, 8), "g": glint})
+        sh = (0, 0)
+        if self.shake:
+            self.shake -= 1
+            sh = (R.randint(-2, 2), R.randint(-1, 1))
+        lines = cv.lines(sh)
+        sub = ""
+        for at, text in SUBS:
+            if t >= at:
+                sub = text
+        pad = max(0, (self.cols - wlen(sub)) // 2)
+        lines.append("")
+        lines.append(" " * pad + RESET + FG((255, 230, 80)) + wtrunc(sub, self.cols))
+        return lines
+
+
+# ===================================================================== runner + story captions
+
+STORIES = [
+    ("r/startups", "AITA for deploying on a Friday?",
+     "So I work at a startup with six people. Our CEO said ship fast. So at 4:58pm on Friday I pushed "
+     "straight to main. The whole app went down. The CEO was on a plane. The only person awake was the "
+     "intern. The intern fixed it by deleting the feature I spent three weeks on. Now the intern is the "
+     "CTO. AITA?"),
+    ("r/cofounders", "My cofounder replaced our backend with a spreadsheet",
+     "I thought he was joking. He was not joking. The spreadsheet has forty tabs. One tab is just called "
+     "DO NOT OPEN. Yesterday I opened it. It was our database password and a picture of his cat. The app "
+     "is faster than ever and I do not know how to feel."),
+    ("r/tifu", "TIFU by saying quick sync in Slack",
+     "It was supposed to be five minutes. Then marketing joined. Then sales joined. Then someone shared "
+     "their screen. Four hours later we had renamed the company, changed our logo to a frog, and pivoted "
+     "to AI. I just wanted to ask where the coffee filters were."),
+    ("r/antiwork", "AITA for standing up during standup?",
+     "Our standup is at 9am. We all sit down. It lasts ninety minutes. Last week I stood up during standup "
+     "and everyone stared at me. My manager said I was being disruptive. I said it is literally called "
+     "standup. I have been moved to the night shift."),
+    ("r/startups", "WIBTA if I told the board our AI is three interns",
+     "We raised forty million dollars for our AI agent. The agent is three interns in a group chat. They "
+     "are very fast. One of them types eighty words per minute. Investors love the latency. The interns "
+     "want equity. The board wants a demo on Monday. I have to go."),
+]
+RUNNER_A = ["..hhh..", "..hhh..", ".ccccc.", "c.ccc.c", "c.ccc.c", "..ccc..", "..p.p..", "..p.p..", ".p...p.",
+            ".s...s."]
+RUNNER_B = ["..hhh..", "..hhh..", ".ccccc.", "c.ccc.c", ".cccc.c", "..ccc..", "..pp...", "..p.p..", "..p..p.",
+            "..s..s."]
+
+
+class Runner:
+    def __init__(self):
+        self.cols, self.rows = 80, 24
+        self.t = 0
+        self.story_i = random.randrange(len(STORIES))
+        self.best = 0
+
+    def resize(self, c, r):
+        self.cols, self.rows = c, r
+        self.w, self.h = c, r * 2
+        self.hz = int(self.h * 0.34)
+        self.new_story()
+        self.new_run()
+
+    def new_run(self):
+        self.obs = []
+        self.scroll = 0.0
+        self.lane, self.px = 0, 0.0
+        self.jump = 0
+        self.score = self.coins = 0
+        self.crash = 0
+        self.speed = 0.09
+        self.spawn_in = 10
+
+    def new_story(self):
+        self.story_i = (self.story_i + 1) % len(STORIES)
+        sub, title, body = STORIES[self.story_i]
+        self.title = (sub, title)
+        self.words = body.split()
+        self.wi = -15  # title card first, ~5s
+        self.chunks = []
+
+    def chunked(self, sc):
+        maxw = self.w - 6
+        chunks, cur = [], []
+        for i, wd in enumerate(self.words):
+            cand = cur + [i]
+            if len(cand) > 3 or tw(" ".join(self.words[j] for j in cand), sc) > maxw:
+                chunks.append(cur)
+                cand = [i]
+            cur = cand
+        if cur:
+            chunks.append(cur)
+        return chunks
+
+    def proj(self, d):
+        s = 1.0 / (1.0 + max(-0.95, d))
+        y = self.hz + (self.h - self.hz) * s
+        halfw = self.w * 0.46 * s + 1
+        return s, y, halfw
+
+    def spawn(self):
+        R = random
+        pat = R.random()
+        d = 14.0
+        if pat < 0.35:
+            lanes = R.sample((-1, 0, 1), R.choice((1, 2)))
+            for ln in lanes:
+                self.obs.append([ln, d, "train", R.choice(((200, 50, 50), (40, 100, 190), (60, 150, 90)))])
+        elif pat < 0.55:
+            for ln in (-1, 0, 1):
+                self.obs.append([ln, d, "barrier", None])
+        elif pat < 0.75:
+            self.obs.append([R.choice((-1, 0, 1)), d, "barrier", None])
+        else:
+            ln = R.choice((-1, 0, 1))
+            for k in range(6):
+                self.obs.append([ln, d + k * 0.7, "coin", None])
+        self.spawn_in = R.randint(28, 45)
+
+    def blocked(self, lane, lo, hi):
+        return any(o[0] == lane and lo < o[1] < hi and o[2] == "train" for o in self.obs)
+
+    def ai(self):
+        ahead = [o for o in self.obs if o[0] == self.lane and 0 < o[1] < 3.2 and o[2] != "coin"]
+        if any(o[2] == "train" for o in ahead):
+            opts = [ln for ln in (-1, 0, 1) if ln != self.lane and not self.blocked(ln, -0.3, 5)
+                    and abs(ln - self.lane) == 1]
+            if not opts:
+                opts = [ln for ln in (-1, 0, 1) if not self.blocked(ln, -0.3, 5)]
+            if opts:
+                self.lane = random.choice(opts)
+        if self.jump == 0 and any(o[2] == "barrier" and o[1] < 1.1 for o in ahead):
+            self.jump = 1
+        coins = [o for o in self.obs if o[2] == "coin" and 0 < o[1] < 4]
+        if coins and not ahead and random.random() < 0.05:
+            ln = coins[0][0]
+            if abs(ln - self.lane) == 1 and not self.blocked(ln, -0.3, 5):
+                self.lane = ln
+
+    def frame(self):
+        self.t += 1
+        R, w, h, hz = random, self.w, self.h, self.hz
+        if self.crash:
+            self.crash -= 1
+            if not self.crash:
+                self.new_run()
+        else:
+            self.scroll += self.speed
+            self.speed = min(0.2, self.speed + 0.00005)
+            self.score += 1
+            self.spawn_in -= 1
+            if self.spawn_in <= 0:
+                self.spawn()
+            for o in self.obs:
+                o[1] -= self.speed
+            self.ai()
+            self.px += (self.lane - self.px) * 0.35
+            if self.jump:
+                self.jump += 1
+                if self.jump > 16:
+                    self.jump = 0
+            cur = round(self.px)
+            for o in list(self.obs):
+                if -0.15 < o[1] < 0.15 and o[0] == cur:
+                    if o[2] == "coin":
+                        self.coins += 1
+                        self.obs.remove(o)
+                    elif o[2] == "train" or (o[2] == "barrier" and not self.jump):
+                        self.crash = 30
+                        self.best = max(self.best, self.score)
+            self.obs = [o for o in self.obs if o[1] > -1]
+        cv = Canvas(w, h)
+        sky = [mix((90, 170, 255), (200, 230, 255), y / max(1, hz)) for y in range(hz)]
+        cv.fill_rows(sky + [(60, 120, 60)] * (h - hz))
+        for y in range(hz, h):  # track, scrolling stripes
+            s = (y - hz + 0.5) / (h - hz)
+            d = 1 / s - 1
+            halfw = w * 0.46 * s + 1
+            stripe = int(d * 2 + self.scroll * 2) % 2
+            row = cv.p[y]
+            grass = (56, 120, 60) if stripe else (66, 135, 68)
+            track = (92, 84, 100) if stripe else (104, 96, 112)
+            cx = w / 2
+            for x in range(w):
+                row[x] = track if abs(x - cx) < halfw else grass
+            for b in (-1, -1 / 3, 1 / 3, 1):
+                cv.put(cx + b * halfw, y, (190, 190, 200))
+        for o in sorted(self.obs, key=lambda o: -o[1]):
+            if o[1] < -0.9:
+                continue
+            s, y, halfw = self.proj(o[1])
+            lw = 2 * halfw / 3
+            x = w / 2 + o[0] * lw
+            if o[2] == "train":
+                th = (h - hz) * 0.95 * s
+                cv.rect(x - lw * 0.42, y - th, x + lw * 0.42, y, o[3])
+                cv.rect(x - lw * 0.32, y - th * 0.9, x + lw * 0.32, y - th * 0.6, (170, 220, 255))
+                cv.rect(x - lw * 0.3, y - th * 0.2, x - lw * 0.2, y - th * 0.12, (255, 250, 200))
+                cv.rect(x + lw * 0.2, y - th * 0.2, x + lw * 0.3, y - th * 0.12, (255, 250, 200))
+            elif o[2] == "barrier":
+                bh = max(1, (h - hz) * 0.22 * s)
+                for k in range(int(lw * 0.8)):
+                    xx = x - lw * 0.4 + k
+                    col = (250, 210, 40) if (k // max(1, int(lw * 0.12))) % 2 else (30, 30, 30)
+                    cv.rect(xx, y - bh, xx + 1, y - bh * 0.5, col)
+                cv.rect(x - lw * 0.38, y - bh * 0.5, x - lw * 0.32, y, (200, 200, 200))
+                cv.rect(x + lw * 0.32, y - bh * 0.5, x + lw * 0.38, y, (200, 200, 200))
+            else:
+                cv.disc(x, y - (h - hz) * 0.12 * s, max(0.6, (h - hz) * 0.05 * s), (255, 215, 40))
+        sc = max(1, h // 40)
+        s, y, halfw = self.proj(0.05)
+        x = w / 2 + self.px * (2 * halfw / 3) - 3.5 * sc
+        lift = math.sin(self.jump / 16 * math.pi) * (h - hz) * 0.35 if self.jump else 0
+        spr = RUNNER_A if (self.t // 4) % 2 else RUNNER_B
+        if not (self.crash and self.crash % 6 < 3):
+            cv.sprite(spr, x, y - 10 * sc - lift, sc,
+                      {"h": (60, 40, 30), "c": (240, 90, 130), "p": (40, 60, 150), "s": (250, 250, 250)})
+        # captions
+        csc = 2 if w >= 90 else 1
+        if self.t % 5 == 0:
+            self.wi += 1
+            if self.wi >= len(self.words) + 12:
+                self.new_story()
+        if self.wi < 0:
+            sub, title = self.title
+            cv.text(sub, max(1, (w - tw(sub, 1)) // 2), 3, 1, (255, 140, 60))
+            y0 = 10
+            for ln in wwrap(title.upper(), max(4, (w - 4) // (4 * csc))):
+                cv.text(ln, max(1, (w - tw(ln, csc)) // 2), y0, csc, (255, 255, 255))
+                y0 += 6 * csc + 2
+        else:
+            if not self.chunks or getattr(self, "chunk_sc", None) != csc:
+                self.chunks = self.chunked(csc)
+                self.chunk_sc = csc
+            wi = min(self.wi, len(self.words) - 1)
+            chunk = next((c for c in self.chunks if wi in c), self.chunks[-1])
+            text = " ".join(self.words[j] for j in chunk)
+            x0 = max(1, (w - tw(text, csc)) // 2)
+            y0 = max(2, hz // 2 - 3 * csc)
+            for j in chunk:
+                wd = self.words[j]
+                col = (255, 230, 0) if j == wi else (255, 255, 255)
+                cv.text(wd, x0, y0, csc, col)
+                x0 += tw(wd + " ", csc) + csc
+        hud = "SCORE %d  COINS %d  BEST %d" % (self.score, self.coins, self.best)
+        cv.text(hud, 2, h - 7, 1, (255, 255, 255))
+        if self.crash:
+            msg = "BUSTED"
+            cv.text(msg, (w - tw(msg, csc)) // 2, h // 2, csc, (255, 60, 60))
+        return cv.lines()
+
+
+# ===================================================================== hydraulic press
+
+PRESS_ITEMS = [("CUBE", "cube"), ("BOUNCY BALL", "ball"), ("GUMMY BEAR", "gummy"), ("JENGA TOWER", "stack"),
+               ("PHONE", "phone"), ("BIRTHDAY CAKE", "cake"), ("RUBBER DUCK", "duck"), ("MACBOOK", "phone"),
+               ("THE ROADMAP", "stack"), ("OUR Q3 OKRS", "cube")]
+
+
+class Press:
+    def __init__(self):
+        self.cols, self.rows = 80, 24
+        self.t = 0
+
+    def resize(self, c, r):
+        self.cols, self.rows = c, r
+        self.w, self.h = c, r * 2
+        self.plate = int(self.h * 0.86)
+        self.next_item()
+
+    def next_item(self):
+        R, w, h = random, self.w, self.h
+        self.name, self.kind = R.choice(PRESS_ITEMS)
+        self.oh0 = R.uniform(0.22, 0.38) * h
+        self.ow0 = min(w * 0.3, self.oh0 * R.uniform(0.9, 1.6))
+        self.hue = R.random()
+        self.head = h * 0.04
+        self.state, self.st = "descend", 0
+        self.parts = Particles()
+        self.cracked = 0
+        self.crunch = 0
+        self.min_f = 1.0
+
+    def frame(self):
+        self.t += 1
+        R, w, h, pl = random, self.w, self.h, self.plate
+        head_h = h * 0.13
+        self.st += 1
+        flat = max(2, self.oh0 * 0.08)
+        if self.state == "descend":
+            bottom = self.head + head_h
+            if bottom < pl - self.oh0:
+                self.head += h * 0.02
+            else:
+                self.head += h * 0.0035
+            if self.head + head_h >= pl - flat:
+                self.head = pl - flat - head_h
+                self.state, self.st = "hold", 0
+                self.crunch = 25
+        elif self.state == "hold" and self.st > 30:
+            self.state, self.st = "rise", 0
+        elif self.state == "rise":
+            self.head -= h * 0.02
+            if self.head <= h * 0.04:
+                self.state, self.st = "show", 0
+        elif self.state == "show" and self.st > 25:
+            self.next_item()
+        bottom = self.head + head_h
+        oh = max(flat, min(self.oh0, pl - bottom)) if self.state in ("descend", "hold") else \
+            self.oh0 * self.min_f
+        f = oh / self.oh0
+        if f < self.min_f:
+            prev = self.min_f
+            self.min_f = f
+            for th in (0.75, 0.5, 0.25):
+                if prev >= th > f:
+                    cx = w / 2
+                    base = hsv(self.hue, 0.6, 0.9)
+                    for side in (-1, 1):
+                        for _ in range(35):
+                            self.parts.add(cx + side * self.ow0 * 0.5 / max(f, 0.3) * 0.6, pl - oh * 0.5,
+                                           side * R.uniform(0.8, 3.2), R.uniform(-2, 0.3), R.randint(25, 50),
+                                           DEBRIS_K, scale(base, R.uniform(0.6, 1.1)))
+                    self.cracked += 1
+        ow = min(w * 0.85, self.ow0 / max(0.08, f) ** 0.6)
+        self.parts.update(pl, w, h)
+        cv = Canvas(w, h)
+        cv.fill_rows([mix((30, 32, 40), (60, 62, 72), y / h) for y in range(h)])
+        # frame + pistons
+        colx = (w * 0.12, w * 0.88)
+        for x in colx:
+            cv.rect(x - 2, 0, x + 3, pl, (120, 125, 135))
+            cv.rect(x - 1, 0, x, pl, (180, 185, 195))
+        cv.rect(w * 0.5 - 2, 0, w * 0.5 + 3, self.head, (200, 205, 215))
+        cv.rect(w * 0.5 - 1, 0, w * 0.5, self.head, (240, 240, 250))
+        cv.rect(0, pl, w, h, (70, 72, 80))
+        cv.rect(w * 0.08, pl, w * 0.92, pl + 2, (150, 150, 160))
+        # object
+        cx, base = w / 2, hsv(self.hue, 0.65, 0.95)
+        x0, x1, y0, y1 = cx - ow / 2, cx + ow / 2, pl - oh, pl
+        k = self.kind
+        if k in ("ball", "gummy", "duck"):
+            ry, rx = oh / 2, ow / 2
+            cyy = pl - ry
+            for y in range(int(cyy - ry), int(cyy + ry) + 1):
+                dy = (y - cyy) / max(0.5, ry)
+                if abs(dy) <= 1:
+                    hx = math.sqrt(1 - dy * dy) * rx
+                    shade = 0.55 + 0.45 * (1 - (dy + 1) / 2)
+                    col = scale(base if k != "duck" else (255, 215, 40), shade)
+                    cv.rect(cx - hx, y, cx + hx + 1, y + 1, col)
+            if k == "duck" and f > 0.5:
+                cv.rect(cx + rx * 0.6, cyy - ry * 0.3, cx + rx * 1.1, cyy - ry * 0.05, (255, 130, 30))
+                cv.put(cx + rx * 0.35, cyy - ry * 0.45, (20, 20, 20))
+            if k == "ball":
+                cv.rect(cx - rx * 0.5, cyy - ry * 0.6, cx - rx * 0.2, cyy - ry * 0.4, (255, 255, 255))
+        elif k == "stack":
+            n = 8
+            for i in range(n):
+                yy0 = y1 - (i + 1) * oh / n
+                col = hsv((self.hue + i * 0.08) % 1, 0.55, 0.85)
+                off = (i % 2) * ow * 0.04
+                cv.rect(x0 + off, yy0, x1 + off, yy0 + max(1, oh / n - (1 if f > 0.5 else 0)), col)
+        elif k == "phone":
+            cv.rect(x0, y0, x1, y1, (25, 25, 30))
+            cv.rect(x0 + 2, y0 + 2, x1 - 2, y1 - 2, hsv(self.hue, 0.6, 0.6))
+            for c in range(self.cracked * 3):
+                random.seed(c * 7919 + int(self.hue * 1000))
+                cv.line(cx, (y0 + y1) / 2, random.uniform(x0, x1), random.uniform(y0, y1), (240, 240, 255))
+            random.seed()
+        elif k == "cake":
+            layers = [(250, 230, 200), (180, 90, 60), (255, 190, 220), (180, 90, 60)]
+            for i, col in enumerate(layers):
+                cv.rect(x0, y0 + i * oh / 4, x1, y0 + (i + 1) * oh / 4, col)
+            if f > 0.8:
+                cv.rect(cx - 1, y0 - oh * 0.25, cx + 1, y0, (120, 200, 255))
+                cv.put(cx, y0 - oh * 0.3, (255, 200, 60))
+        else:
+            cv.rect(x0, y0, x1, y1, base)
+            cv.rect(x0, y0, x1, y0 + max(1, oh * 0.15), scale(base, 1.15) if max(base) < 220 else base)
+            cv.rect(x1 - max(1, ow * 0.1), y0, x1, y1, scale(base, 0.6))
+        self.parts.draw(cv, (DEBRIS_K,))
+        # press head on top of everything
+        for i in range(int(head_h)):
+            v = int(150 + 60 * math.sin(i / max(1, head_h) * math.pi))
+            cv.rect(w * 0.1, self.head + i, w * 0.9, self.head + i + 1, (v, v, v + 10))
+        cv.rect(w * 0.1, self.head + head_h - 1, w * 0.9, self.head + head_h, (255, 210, 60))
+        title = "HYDRAULIC PRESS VS %s" % self.name
+        cv.text(title, max(1, (w - tw(title)) // 2), 2, 1, (255, 255, 255))
+        tons = int((1 - f) * 150)
+        sub = "PRESSURE %d TONS" % tons
+        cv.text(sub, max(1, (w - tw(sub)) // 2), 9, 1, (255, 200, 60) if tons < 120 else (255, 70, 70))
+        if self.crunch:
+            self.crunch -= 1
+            sc = 3 if w >= 100 else 2
+            msg = "*CRUNCH*"
+            cv.text(msg, (w - tw(msg, sc)) // 2 + random.randint(-1, 1), int(h * 0.3), sc, (255, 255, 255))
+        return cv.lines((random.randint(-1, 1), 0) if self.crunch > 18 else (0, 0))
+
+
+# ===================================================================== bouncing logo
+
+
+class Bounce:
+    def __init__(self):
+        self.cols, self.rows = 80, 24
+        self.t = 0
+        self.corners = self.bounces = self.near = 0
+
+    def resize(self, c, r):
+        self.cols, self.rows = c, r
+        self.w, self.h = c, r * 2
+        self.sc = 2 if c >= 100 and r >= 30 else 1
+        self.text = "BRAINROT"
+        self.lw, self.lh = tw(self.text, self.sc) + 4 * self.sc, 5 * self.sc + 4 * self.sc
+        self.x = random.uniform(0, self.w - self.lw)
+        self.y = random.uniform(0, self.h - self.lh)
+        self.vx, self.vy = random.choice((-1, 1)) * 0.8, random.choice((-1, 1)) * 0.55
+        self.hue = random.random()
+        self.parts = Particles()
+        self.party = 0
+        self.lastx = self.lasty = -99
+        self.msg, self.msg_t = "", 0
+
+    def plan_corner(self):
+        """Every so often, nudge the vertical speed so the next wall hit lands in a corner."""
+        xmax, ymax = self.w - self.lw, self.h - self.lh
+        tx = (xmax - self.x) / self.vx if self.vx > 0 else self.x / -self.vx
+        dy = (ymax - self.y) if self.vy > 0 else self.y
+        if tx > 5:
+            for laps in (0, 1, 2):
+                need = (dy + laps * ymax) / tx
+                if 0.3 <= need <= 1.0:
+                    self.vy = need if self.vy > 0 else -need
+                    return
+
+    def frame(self):
+        self.t += 1
+        w, h = self.w, self.h
+        xmax, ymax = w - self.lw, h - self.lh
+        self.x += self.vx
+        self.y += self.vy
+        hitx = hity = False
+        if self.x <= 0 or self.x >= xmax:
+            self.vx = -self.vx
+            self.x = min(max(self.x, 0), xmax)
+            hitx = True
+            self.lastx = self.t
+        if self.y <= 0 or self.y >= ymax:
+            self.vy = -self.vy
+            self.y = min(max(self.y, 0), ymax)
+            hity = True
+            self.lasty = self.t
+        if hitx or hity:
+            self.bounces += 1
+            self.hue = (self.hue + 0.17 + random.random() * 0.2) % 1
+            gap = abs(self.lastx - self.lasty)
+            if gap <= 1:
+                self.corners += 1
+                self.party = 70
+                self.msg, self.msg_t = "CORNER!!!", 70
+                cx = 0 if self.x <= 1 else w
+                cy = 0 if self.y <= 1 else h
+                for _ in range(4):
+                    self.parts.burst(cx, cy, 70, speed=3.2, kind=CONF_K, life=(40, 90))
+                self.lastx = self.lasty = -99
+            elif gap <= 6:
+                self.near += 1
+                self.msg, self.msg_t = "SO CLOSE", 30
+            elif random.random() < 0.22:
+                self.plan_corner()
+        self.parts.update(None, w, h)
+        cv = Canvas(w, h)
+        if self.party and self.party % 10 < 5:
+            cv.fill_rows([hsv((self.t * 0.03 + y / h) % 1, 0.5, 0.25) for y in range(h)])
+        else:
+            cv.fill_rows([(4, 4, 8)] * h)
+        if self.party:
+            self.party -= 1
+            if self.t % 6 == 0:
+                self.parts.burst(random.uniform(0, w), random.uniform(0, h * 0.5), 30, kind=CONF_K, speed=2)
+        self.parts.draw(cv, (CONF_K, SPARK_K))
+        col = hsv(self.hue, 0.75, 1.0)
+        x, y, sc = int(self.x), int(self.y), self.sc
+        cv.rect(x, y, x + self.lw, y + self.lh, scale(col, 0.18))
+        cv.rect(x, y, x + self.lw, y + 1, col)
+        cv.rect(x, y + self.lh - 1, x + self.lw, y + self.lh, col)
+        cv.text(self.text, x + 2 * sc, y + 2 * sc, sc, col, None)
+        if self.msg_t:
+            self.msg_t -= 1
+            msc = 3 if w >= 110 and h >= 60 else 2
+            cv.text(self.msg, (w - tw(self.msg, msc)) // 2, h // 2 - 3 * msc, msc,
+                    (255, 255, 255) if self.t % 6 < 3 else (255, 220, 0))
+        stat = "BOUNCES %d  NEAR MISSES %d  CORNERS %d" % (self.bounces, self.near, self.corners)
+        cv.text(stat, 2, h - 7, 1, (140, 140, 160), None)
+        return cv.lines()
+
+
+# ===================================================================== finale (classic film endings)
+
+FEDORA = ["...####...", "..######..", ".########.", "...####...", "...####...", "..######..", ".########.",
+          "##########", "##.####.##", "##.####.##", "#..####..#", "...####...", "...####...", "..######..",
+          "..######..", "..##..##..", "..##..##..", "..##..##..", "..##..##..", ".###..###."]
+FEDORA_W = ["...####...", "..######..", ".########.", "...####...", "...####...", "..######..", ".########.",
+            "##########", "##.####.##", "##.####.##", "#..####..#", "...####...", "...####...", "..######..",
+            "..######..", "...##.##..", "...##.##..", "..##..##..", "..##...##.", ".###...##."]
+GOWN = ["....##....", "...####...", "...####...", "....##....", "...####...", "..######..", "..#.##.#..",
+        ".#..##..#.", "....##....", "...####...", "...####...", "..######..", "..######..", ".########.",
+        ".########.", "##########", "##########"]
+FINALE_SUBS = [
+    [(0, "[an airfield at night. fog.]"), (60, "[propellers turning]"), (130, "[a long look. nothing is said.]"),
+     (185, "[the plane takes off]"), (245, "[two figures walk into the fog]")],
+    [(0, "[a sweeping orchestral score]"), (80, "[wind through the grass]"), (165, "[she looks out over the land]"),
+     (245, "[the sun sinks]")],
+]
+
+
+class Finale:
+    LEN = 330
+    CARD = 80
+
+    def __init__(self):
+        self.cols, self.rows = 80, 24
+        self.scene = random.randrange(2)
+        self.t = 0
+
+    def resize(self, c, r):
+        self.cols, self.rows = c, r
+        self.w, self.h = c, max(10, (r - 2) * 2)
+        w, h = self.w, self.h
+        R = random.Random(7)
+        self.fog = [[0.5 + 0.5 * math.sin(x * 0.045 + k * 2) * math.sin(x * 0.013 + k) + R.uniform(-0.1, 0.1)
+                     for x in range(w * 3)] for k in range(3)]
+        # sunset scene geometry
+        self.hill = [int(h * 0.8 - h * 0.13 * math.exp(-((x - w * 0.3) / (w * 0.22)) ** 2)
+                         - 2 * math.sin(x * 0.05)) for x in range(w)]
+        self.tree_ops = []
+        tx = int(w * 0.3)
+
+        def branch(x, y, ang, ln, wd, depth):
+            x2, y2 = x + math.cos(ang) * ln * 1.6, y - math.sin(ang) * ln
+            self.tree_ops.append(("l", x, y, x2, y2, max(1, wd)))
+            if depth == 0 or ln < 2:
+                for _ in range(R.randint(2, 4)):
+                    self.tree_ops.append(("d", x2 + R.uniform(-4, 4), y2 + R.uniform(-2, 2), R.uniform(2, 4.5)))
+                return
+            for _ in range(R.choice((2, 2, 3))):
+                branch(x2, y2, ang + R.uniform(-0.75, 0.75), ln * R.uniform(0.62, 0.8), wd - 1, depth - 1)
+
+        branch(tx, self.hill[tx], math.pi / 2, h * 0.11, max(2, w // 45), 6)
+        self.clouds = [[R.uniform(0, w), R.uniform(h * 0.08, h * 0.5), R.uniform(w * 0.1, w * 0.4),
+                        R.uniform(0.03, 0.12)] for _ in range(9)]
+        self.stars = [(R.randrange(w), R.randrange(int(h * 0.45))) for _ in range(w * h // 300)]
+
+    # ------------------------------------------------------------------ scene A: foggy runway
+    def runway(self, cv, t):
+        w, h, R = self.w, self.h, random
+        hz = int(h * 0.58)
+        flick = random.uniform(0.9, 1.0)
+        sky = [scale((70, 70, 72), (0.35 + 0.65 * y / hz) * flick) for y in range(hz)]
+        ground = [scale((46, 46, 48), flick)] * (h - hz)
+        cv.fill_rows(sky + ground)
+        # searchlight
+        a = math.sin(t * 0.02) * 0.6 + math.pi / 2
+        bx, by = w * 0.85, hz - h * 0.12
+        cv.rect(bx - 1, by, bx + 2, hz, (25, 25, 26))
+        for k in range(-6, 7):
+            aa = a + k * 0.022
+            v = 150 - abs(k) * 9
+            cv.line(bx, by, bx + math.cos(aa) * h * 1.3, by - math.sin(aa) * h, (v, v, v + 2))
+        # runway lights converge on a vanishing point
+        vx = w * 0.62
+        for k in range(1, 16):
+            s = 1 / (1 + k * 0.45)
+            y = hz + (h - hz) * s
+            for side in (-1, 1):
+                on = (k + t // 6) % 4 != 0
+                cv.put(vx + side * w * 0.55 * s, y, (235, 235, 230) if on else (110, 110, 110))
+        # fog, drifting
+        for k, layer in enumerate(self.fog):
+            off = int(t * (0.3 + k * 0.25)) % (w * 2)
+            y0, y1 = int(hz - h * 0.12 + k * h * 0.1), int(hz + h * 0.05 + k * h * 0.12)
+            fc = 150 + k * 12
+            for y in range(max(0, y0), min(h, y1)):
+                row = cv.p[y]
+                edge = 1 - abs((y - (y0 + y1) / 2) / ((y1 - y0) / 2 + 0.01))
+                for x in range(0, w):
+                    al = layer[x + off] * edge * 0.55
+                    if al > 0.05:
+                        c = row[x]
+                        v = int(c[0] + (fc - c[0]) * al)
+                        row[x] = (v, v, v + 1)
+        # the plane
+        base_y = hz + h * 0.1
+        if t < 120:
+            px, py, ps = w * 0.58, base_y, 1.0
+        elif t < 185:
+            u = (t - 120) / 65
+            px, py, ps = w * 0.58 + u * u * w * 0.22, base_y, 1.0
+        else:
+            u = (t - 185) / 70
+            px, py, ps = w * 0.8 + u * w * 0.45, base_y - u * u * h * 0.6, max(0.3, 1 - u * 0.55)
+        if px < w + 80 and py > -30:
+            L = w * 0.45 * ps
+            body = (18, 18, 20)
+            for y in range(int(py - L * 0.06), int(py + 1)):
+                cv.rect(px - L / 2, y, px + L / 2, y + 1, body)
+            cv.rect(px - L * 0.15, py - L * 0.08, px + L * 0.2, py - L * 0.04, body)  # wing
+            cv.rect(px - L * 0.5, py - L * 0.22, px - L * 0.42, py - L * 0.04, body)  # tail fin
+            cv.rect(px + L * 0.45, py - L * 0.05, px + L * 0.55, py - L * 0.01, body)  # nose
+            for ex in (px - L * 0.05, px + L * 0.12):
+                ang = t * 1.7
+                r = L * 0.06
+                cv.ring(ex, py - L * 0.06, r, (60, 60, 62), squash=1.0)
+                cv.line(ex - math.cos(ang) * r, py - L * 0.06 - math.sin(ang) * r,
+                        ex + math.cos(ang) * r, py - L * 0.06 + math.sin(ang) * r, (10, 10, 10))
+            if t % 20 < 10:
+                cv.put(px + L * 0.5, py - L * 0.1, (255, 255, 255))
+        # two figures: watch, then walk into the fog
+        sc = max(1, h // 46)
+        feet = h - int(h * 0.1)
+        walk = max(0, t - 245) / 85
+        fade = min(1.0, walk * 1.1)
+        col = mix((8, 8, 9), (150, 150, 152), fade)
+        bx = w * 0.16 + walk * w * 0.45
+        step = (t // 8) % 2 if walk > 0 else 0
+        cv.sprite(FEDORA_W if step else FEDORA, bx, feet - 20 * sc, sc, {"#": col})
+        cv.sprite(FEDORA if step else FEDORA_W, bx + 12 * sc, feet - 20 * sc - sc, sc, {"#": col})
+
+    # ------------------------------------------------------------------ scene B: sunset under the tree
+    def sunset(self, cv, t):
+        w, h = self.w, self.h
+        hz = h * 0.66
+        rows = []
+        for y in range(h):
+            u = y / hz
+            if u < 0.5:
+                rows.append(mix((70, 8, 22), (200, 50, 35), u * 2))
+            elif u < 1:
+                rows.append(mix((200, 50, 35), (255, 190, 80), (u - 0.5) * 2))
+            else:
+                rows.append((255, 190, 80))
+        cv.fill_rows(rows)
+        for x, y in self.stars:
+            if y < h * 0.15:
+                cv.put(x, y, (160, 90, 110))
+        sun_y = h * 0.55 + t * h * 0.0006
+        cv.disc(w * 0.62, sun_y, h * 0.16, (255, 215, 130))
+        cv.disc(w * 0.62, sun_y, h * 0.13, (255, 235, 175))
+        for cl in self.clouds:
+            cl[0] = (cl[0] + cl[3]) % (w + cl[2]) - (0 if cl[0] < w else cl[2])
+            x0, y, ln = cl[0], cl[1], cl[2]
+            cv.rect(x0, y, x0 + ln, y + 1, mix((110, 25, 40), (60, 10, 30), y / (h * 0.5)))
+            cv.rect(x0 + ln * 0.2, y + 1, x0 + ln * 0.8, y + 2, (90, 20, 38))
+        for k in range(3):  # birds
+            bx = (t * (0.6 + k * 0.15) + k * w * 0.4) % (w + 20) - 10
+            by = h * (0.2 + k * 0.07) + math.sin(t * 0.1 + k) * 2
+            flap = 1 if (t // 5 + k) % 2 else 0
+            cv.line(bx - 2, by - flap, bx, by, (40, 10, 20))
+            cv.line(bx, by, bx + 2, by - flap, (40, 10, 20))
+        dark = (22, 6, 12)
+        for x in range(w):
+            cv.rect(x, self.hill[x], x + 1, h, dark)
+        sway = math.sin(t * 0.04)
+        for op in self.tree_ops:
+            if op[0] == "l":
+                _, x1, y1, x2, y2, wd = op
+                for k in range(wd):
+                    cv.line(x1 + k - wd / 2, y1, x2 + k - wd / 2 + sway * 0.3, y2, dark)
+            else:
+                _, x, y, r = op
+                cv.disc(x + sway * (1.2 + (h - y) * 0.01), y, r, dark)
+        for x in range(0, w, 2):  # grass
+            hy = self.hill[x]
+            cv.line(x, hy, x + math.sin(t * 0.09 + x * 0.25) * 1.5, hy - 2 - (x % 3), dark)
+        sc = max(1, h // 50)
+        fx = int(w * 0.3 + w * 0.1)
+        fy = self.hill[min(w - 1, fx)]
+        cv.sprite(GOWN, fx, fy - 17 * sc, sc, {"#": dark})
+        for k in range(4):  # the dress catches the wind
+            cv.put(fx - k - 1 + math.sin(t * 0.15 + k) * 0.8, fy - (4 + k) * sc, dark)
+
+    def card(self, cv, t):
+        w, h = self.w, self.h
+        warm = self.scene == 1
+        bg = (25, 6, 10) if warm else (10, 10, 10)
+        fg = (255, 205, 110) if warm else (225, 225, 222)
+        a = min(1.0, t / 20)
+        cv.fill_rows([bg] * h)
+        msg = "THE END"
+        sc = 1
+        for cand in (4, 3, 2):
+            if tw(msg, cand) + 2 * (4 * cand + 4) <= w - 4 and 5 * cand + 2 * (4 * cand + 4) <= h - h // 7:
+                sc = cand
+                break
+        tw_ = tw(msg, sc)
+        x0, y0 = (w - tw_) // 2, h // 2 - 5 * sc // 2
+        col = mix(bg, fg, a)
+        cv.text(msg, x0, y0, sc, col, None)
+        pad = 4 * sc
+        for k, d in enumerate((pad, pad + 2)):
+            c2 = mix(bg, fg, a * (0.8 - k * 0.3))
+            cv.rect(x0 - d, y0 - d, x0 + tw_ + d, y0 - d + 1, c2)
+            cv.rect(x0 - d, y0 + 5 * sc + d, x0 + tw_ + d, y0 + 5 * sc + d + 1, c2)
+            cv.rect(x0 - d, y0 - d, x0 - d + 1, y0 + 5 * sc + d + 1, c2)
+            cv.rect(x0 + tw_ + d, y0 - d, x0 + tw_ + d + 1, y0 + 5 * sc + d + 1, c2)
+
+    def frame(self):
+        self.t += 1
+        if self.t > self.LEN + self.CARD:
+            self.scene ^= 1
+            self.t = 1
+        t, w, h, R = self.t, self.w, self.h, random
+        cv = Canvas(w, h)
+        if t > self.LEN:
+            self.card(cv, t - self.LEN)
+        elif self.scene == 0:
+            self.runway(cv, t)
+        else:
+            self.sunset(cv, t)
+        # letterbox + film grain + scratches
+        bar = max(1, h // 14)
+        cv.rect(0, 0, w, bar, (0, 0, 0))
+        cv.rect(0, h - bar, w, h, (0, 0, 0))
+        bw = self.scene == 0 or t > self.LEN
+        for _ in range(w * h // 40):
+            x, y = R.randrange(w), R.randrange(bar, h - bar)
+            c = cv.p[y][x]
+            if c:
+                d = R.randint(-26, 26)
+                cv.p[y][x] = (min(255, max(0, c[0] + d)), min(255, max(0, c[1] + d)), min(255, max(0, c[2] + d)))
+        if bw and R.random() < 0.25:
+            sx = R.randrange(w)
+            cv.rect(sx, bar, sx + 1, h - bar, (175, 175, 172))
+        lines = cv.lines()
+        sub = ""
+        if t <= self.LEN:
+            for at, text in FINALE_SUBS[self.scene]:
+                if t >= at:
+                    sub = text
+        else:
+            sub = "[orchestra swells]" if self.scene == 0 else "[curtain]"
+        pad = max(0, (self.cols - wlen(sub)) // 2)
+        lines.append("")
+        lines.append(" " * pad + RESET + FG((240, 230, 200)) + wtrunc(sub, self.cols))
+        return lines
+
+
 # ===================================================================== main
 
 REELS = {"rogue": (Rogue, 15), "slack": (Slack, 12), "life": (Life, 15), "sand": (Sand, 20),
-         "hack": (Hack, 20), "snake": (Snake, 15), "contrib": (Contrib, 15), "ticker": (Ticker, 10)}
+         "hack": (Hack, 20), "snake": (Snake, 15), "contrib": (Contrib, 15), "ticker": (Ticker, 10),
+         "boom": (Boom, 20), "hyper": (Hyper, 20), "walkaway": (Walkaway, 15), "runner": (Runner, 15),
+         "press": (Press, 20), "bounce": (Bounce, 20), "finale": (Finale, 15)}
 
 
 def main():

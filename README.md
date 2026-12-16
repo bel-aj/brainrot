@@ -44,6 +44,13 @@ Built in (`brainrot-reels <name>`, also runnable on their own):
 | `snake` | Snake that plays itself, and plays it safe. |
 | `contrib` | Your GitHub contribution graph, as fire (uses `gh` if you're logged in, otherwise demo data). |
 | `ticker` | A fake startup stock market plus real local weather from wttr.in. Set `BRAINROT_LOCATION=city`, or `BRAINROT_WEATHER=off` to skip the weather request. |
+| `boom` | A night skyline with chain explosions, shockwave rings, screen shake, debris and fireworks. |
+| `hyper` | A hyperspace jump: star streaks, a colour tunnel, a flash, then arrival at a procedurally generated planet. |
+| `walkaway` | A silhouette in sunglasses walks away from a huge explosion in slow motion, with subtitles. |
+| `runner` | A 3-lane endless runner that plays itself, with a story told in big word-by-word captions. |
+| `press` | A satisfying hydraulic press crushing cubes, cakes, phones and roadmaps. |
+| `bounce` | A bouncing logo going for the corner. Confetti when it hits. |
+| `finale` | Classic film endings: a black-and-white foggy runway farewell and a technicolor sunset, each ending on THE END. |
 
 Also cmatrix, asciiquarium, pipes.sh, cbonsai, tty-clock, sl, and fortune + cowsay.
 
